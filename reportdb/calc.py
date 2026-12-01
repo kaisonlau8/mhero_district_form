@@ -42,6 +42,23 @@ def rank_desc(values: list[float | None]) -> list[int | None]:
     return [None if v is None else 1 + sum(1 for x in nums if x > v) for v in values]
 
 
+def normalize_legacy_direct_task(sheet: Sheet) -> Sheet:
+    """读取旧结果时仅修正直营招揽的零分母表示，不重算历史或改写数据库。"""
+    if sheet.slug not in ("direct-stores", "direct-ranking"):
+        return sheet
+    block = next((b for b in sheet.blocks if b.key == "task"), None)
+    if block is None:
+        return sheet
+    for row in block.rows:
+        if row[1] == 0:
+            row[3], row[4] = None, None
+    if block.total is not None and block.total[1] == 0:
+        block.total[3], block.total[4] = None, None
+    if sheet.slug == "direct-ranking":
+        block.rows.sort(key=lambda row: (row[4] is None, row[4] if row[4] is not None else 0))
+    return sheet
+
+
 # ---------------------------------------------------------------------------
 # 取数
 # ---------------------------------------------------------------------------
@@ -177,12 +194,13 @@ def _band(sheet_slug: str, level: str, labels: list[str], d: dict[str, dict], sp
     blocks.append(make_rate_block("续保投保率", "renewal", 1, r2, [f, "续保到期", "实绩续保", "续保率", "排名"], rn, div, "合计" if level == "store" else "全国"))
     # 招揽：L=总数 M=未招揽（待处理）；实施率=(L-M)/L
     tkv = [(a, h) for a, h in tk]
-    rates = [div(a - h, a) for a, h in tkv]
+    # 招揽零分母不可比；直营店也不能沿用旧模板 IFERROR(...,0) 把无数据算成 0%。
+    rates = [ratio(a - h, a) for a, h in tkv]
     ranks = rank_desc(rates)
     rows = [[l, a, h, r, k] for l, (a, h), r, k in zip(labels, tkv, rates, ranks)]
     ta, th = sum(a for a, _ in tkv), sum(h for _, h in tkv)
     tk_block = Block(title="招揽实施率", row=r2, col=11, headers=[f, "应招揽数", "未招揽数", "实施率", "排名"], rows=rows,
-                     total=["合计" if level == "store" else "全国", ta, th, div(ta - th, ta), None],
+                     total=["合计" if level == "store" else "全国", ta, th, ratio(ta - th, ta), None],
                      fmts=[None, None, None, fmt, None], rank_col=4, key="task")
     # 常备件
     if level == "region":
