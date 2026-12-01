@@ -1,0 +1,27 @@
+{% macro boot_head() %}
+<style>
+  .reportdb-boot-spin { display: none; }
+  html.ant-booting .reportdb-boot-spin {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    display: grid;
+    place-content: center;
+    justify-items: center;
+    gap: 12px;
+    background: color-mix(in srgb, var(--color-background-full) 88%, transparent);
+    font: var(--type-body-medium);
+  }
+</style>
+<script>document.documentElement.classList.add('ant-booting');</script>
+{% endmacro %}
+
+{% macro boot_spin(label) %}
+<div id="ant-page-spin" class="reportdb-boot-spin ant-spin ant-spin-fullscreen" role="status" aria-busy="true">
+  <span class="ant-spin-dot ant-spin-dot-spin" aria-hidden="true">
+    <i class="ant-spin-dot-item"></i><i class="ant-spin-dot-item"></i>
+    <i class="ant-spin-dot-item"></i><i class="ant-spin-dot-item"></i>
+  </span>
+  <span>{{ label }}</span>
+</div>
+{% endmacro %}

@@ -4,16 +4,19 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
     <title>区域报表自动生成</title>
-    <link rel="stylesheet" href="/static/styles.css" />
+    <meta name="theme-color" content="#ffffff" />
+    <link rel="icon" href="./static/assets/brand/favicon.ico" />
+    <link rel="stylesheet" href="./static/assets/boardui-tokens.css" />
+    <link rel="stylesheet" href="./static/styles.css" />
   </head>
   <body>
     <div class="page-shell">
-      <div class="glow glow-a"></div>
-      <div class="glow glow-b"></div>
-
       <main class="panel">
         <section class="hero">
-          <p class="eyebrow">Excel 自动回填工具</p>
+          <div class="hero-brand">
+            <img src="./static/assets/brand/logo-blue.png" srcset="./static/assets/brand/logo-blue@2x.png 2x" alt="猛士" height="28" />
+            <p class="eyebrow">Excel 自动回填工具</p>
+          </div>
           <h1>把 7 份日报拖进来，自动生成“区域各指标情况一览”</h1>
           <p class="lead">
             文件名后缀每天不同也没关系，系统会按前缀自动识别，并处理续保拼接、空白列补位和库存
@@ -50,7 +53,7 @@
       </main>
     </div>
 
-    <script src="/static/app.js"></script>
+    <script src="./static/app.js"></script>
     <script>(function(){if(window.__dsZoomGuard)return;window.__dsZoomGuard=1;var l=0;function p(e){if(e.cancelable)e.preventDefault()}document.addEventListener('gesturestart',p,{passive:false});document.addEventListener('gesturechange',p,{passive:false});document.addEventListener('touchend',function(e){var t=e.target;if(t&&t.closest&&t.closest('input,select,textarea,label,[contenteditable]'))return;var n=Date.now();if(l&&n-l<300){if(e.cancelable)e.preventDefault();l=0;return}l=n},{passive:false})})();</script>
   </body>
 </html>

@@ -1,0 +1,206 @@
+/* BEGIN BOARDUI TOKENS */
+/* BoardUI light tokens from the subscription portal's theme.css and
+   typography.css. Tailwind palette defaults are expressed in sRGB so the
+   same colors can also be consumed by the static sites' maps and charts. */
+:root {
+  color-scheme: light;
+  --color-white: #fff;
+  --color-neutral-50: #fafafa;
+  --color-neutral-100: #f7f7f7;
+  --color-neutral-200: #ebebeb;
+  --color-neutral-300: #d4d4d4;
+  --color-neutral-400: #a3a3a3;
+  --color-neutral-500: #737373;
+  --color-neutral-600: #525252;
+  --color-neutral-700: #404040;
+  --color-neutral-950: #0a0a0a;
+  --color-blue-50: #eff6ff;
+  --color-blue-100: #dbeafe;
+  --color-blue-200: #bedbff;
+  --color-blue-300: #8ec5ff;
+  --color-blue-400: #3392ff;
+  --color-blue-500: #2b7fff;
+  --color-blue-600: #155dfb;
+  --color-blue-700: #1447e6;
+  --color-blue-800: #193cb8;
+  --color-blue-900: #1c398e;
+  --color-blue-950: #162456;
+
+  --color-accent-50: var(--color-blue-50);
+  --color-accent-100: var(--color-blue-100);
+  --color-accent-200: var(--color-blue-200);
+  --color-accent-300: var(--color-blue-300);
+  --color-accent-400: var(--color-blue-400);
+  --color-accent-500: var(--color-blue-500);
+  --color-accent-600: var(--color-blue-600);
+  --color-accent-700: var(--color-blue-700);
+  --color-accent-800: var(--color-blue-800);
+  --color-accent-900: var(--color-blue-900);
+  --color-accent-950: var(--color-blue-950);
+
+  --color-text-primary: var(--color-neutral-950);
+  --color-text-secondary: var(--color-neutral-500);
+  --color-text-tertiary: var(--color-neutral-400);
+  --color-text-placeholder: var(--color-neutral-400);
+  --color-text-disabled: var(--color-neutral-300);
+  --color-text-white: var(--color-white);
+  --color-foreground-icon-secondary: var(--color-neutral-500);
+  --color-background-full: var(--color-white);
+  --color-background-primary-default: var(--color-white);
+  --color-background-primary-hover: var(--color-neutral-100);
+  --color-background-primary-active: var(--color-neutral-200);
+  --color-background-primary-disabled: var(--color-neutral-100);
+  --color-background-secondary-default: var(--color-neutral-100);
+  --color-background-secondary-hover: var(--color-neutral-200);
+  --color-background-tertiary-default: var(--color-neutral-200);
+  --color-border-button-default: var(--color-neutral-200);
+  --color-border-button-hover: var(--color-neutral-300);
+  --color-border-button-active: var(--color-neutral-400);
+  --color-border-focus-ring: var(--color-accent-500);
+  --color-border-table: var(--color-neutral-200);
+  --color-separator-border: var(--color-neutral-200);
+  --color-dropdown-item-hover-background: var(--color-neutral-100);
+  --color-pill-tab-blue-selected-background: var(--color-accent-50);
+  --color-button-ghost-background: var(--color-accent-100);
+  --color-button-ghost-hover: var(--color-accent-200);
+  --color-button-ghost-foreground: var(--color-accent-700);
+  --color-badge-neutral-background: var(--color-neutral-200);
+  --color-segmented-control-background: var(--color-neutral-100);
+  --color-segmented-control-selected-background: var(--color-white);
+
+  --color-status-lime-background: #d8f999;
+  --color-status-lime-text: #3c6300;
+  --color-status-yellow-background: #fff085;
+  --color-status-yellow-text: #894b00;
+  --color-notification-warning-background: #fefce8;
+  --color-status-rose-background: #ffccd3;
+  --color-status-rose-text: #a50036;
+  --color-status-cyan-background: #a2f4fd;
+  --color-status-cyan-text: #005f78;
+  --color-status-blue-background: var(--color-blue-200);
+  --color-status-blue-text: var(--color-blue-800);
+  --color-status-purple-background: #f3e8ff;
+  --color-status-purple-text: #8200db;
+  --color-notification-information-background: var(--color-blue-100);
+  --color-notification-success-background: #ecfcca;
+  --color-notification-error-background: #ffe4e6;
+  --color-text-error-primary: #fb2c36;
+  --color-border-error-default: var(--color-text-error-primary);
+  --color-text-destructive: #a22522;
+  --color-state-success-text: var(--color-status-lime-text);
+  --color-chart-track: var(--color-neutral-200);
+  --color-chart-cursor: var(--color-neutral-300);
+  --color-chart-1: #00d5be;
+  --color-chart-1-active: #00bba7;
+  --color-chart-2: #9ae600;
+  --color-chart-3: #fb64b6;
+  --color-chart-4: #00bcff;
+  --color-chart-5: #c27aff;
+  --color-chart-6: var(--color-blue-400);
+  --color-chart-6-active: var(--color-blue-500);
+  --color-chart-7: #00d492;
+  --color-chart-8: #fdc700;
+  --color-chart-9: #7c86ff;
+
+  --gradient-button-primary-default: linear-gradient(180deg, var(--color-accent-500), var(--color-accent-600));
+  --gradient-button-primary-hover: linear-gradient(180deg, var(--color-accent-400), var(--color-accent-500));
+  --gradient-button-primary-active: linear-gradient(180deg, var(--color-accent-600), var(--color-accent-700));
+  --gradient-button-primary-disabled: linear-gradient(180deg, var(--color-neutral-200), var(--color-neutral-300));
+  --gradient-button-danger-default: linear-gradient(180deg, #fb2c36, #e7000b);
+  --gradient-button-danger-hover: linear-gradient(180deg, #ff6467, #fb2c36);
+  --gradient-button-danger-active: linear-gradient(180deg, #e7000b, #c10007);
+  --color-overlay: rgba(0, 0, 0, .45);
+
+  --radius-lg: 8px;
+  --radius-2lg: 10px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+  --radius-2-5xl: 20px;
+  --radius-3xl: 24px;
+  --radius-full: 999px;
+  --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.06), 0 1px 3px 0 rgb(0 0 0 / 0.10);
+  --shadow-md: 0 2px 4px -1px rgb(0 0 0 / 0.06), 0 4px 6px -1px rgb(0 0 0 / 0.10);
+  --shadow-lg: 0 4px 6px -2px rgb(0 0 0 / 0.05), 0 10px 15px -3px rgb(0 0 0 / 0.10);
+  --shadow-card: 0 1px 1px 0 rgb(0 0 0 / 0.05);
+  --shadow-dropdown: 0 1px 1px 0 rgb(0 0 0 / 0.04), 0 4px 4px 0 rgb(0 0 0 / 0.02);
+  --shadow-button-primary: inset 0 1px 0 rgb(255 255 255 / 0.25), var(--shadow-xs);
+  --shadow-focus-ring: 0 0 0 2px var(--color-border-focus-ring);
+
+  --font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+               "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+  --text-display-3: 2.5rem;
+  --text-display-4: 2rem;
+  --text-title-1: 1.5rem;
+  --text-title-2: 1.25rem;
+  --text-title-3: 1.125rem;
+  --text-headline: 1rem;
+  --text-body: .875rem;
+  --text-body-2: .8125rem;
+  --text-caption-1: .75rem;
+  --text-display-3-line: 1.35;
+  --text-display-4-line: 1.375;
+  --text-title-1-line: 1.4167;
+  --text-title-2-line: 1.3;
+  --text-title-3-line: 1.4444;
+  --text-headline-line: 1.375;
+  --text-body-line: 1.4286;
+  --text-body-2-line: 1.3846;
+  --text-caption-1-line: 1.3333;
+  --text-caption-1-tracking: .15px;
+  --type-display-3: 600 var(--text-display-3)/var(--text-display-3-line) var(--font-sans);
+  --type-display-4: 600 var(--text-display-4)/var(--text-display-4-line) var(--font-sans);
+  --type-title-1: 600 var(--text-title-1)/var(--text-title-1-line) var(--font-sans);
+  --type-title-2: 600 var(--text-title-2)/var(--text-title-2-line) var(--font-sans);
+  --type-title-3: 600 var(--text-title-3)/var(--text-title-3-line) var(--font-sans);
+  --type-headline: 600 var(--text-headline)/var(--text-headline-line) var(--font-sans);
+  --type-body: 400 var(--text-body)/var(--text-body-line) var(--font-sans);
+  --type-body-medium: 500 var(--text-body)/var(--text-body-line) var(--font-sans);
+  --type-body-2: 400 var(--text-body-2)/var(--text-body-2-line) var(--font-sans);
+  --type-caption-1: 500 var(--text-caption-1)/var(--text-caption-1-line) var(--font-sans);
+  --type-caption-1-semibold: 600 var(--text-caption-1)/var(--text-caption-1-line) var(--font-sans);
+}
+
+/* The three independent layers fade in over the first 24px of scroll. */
+.boardui-scroll { position: relative; min-width: 0; }
+.boardui-scroll-edge { display: none; }
+@supports (timeline-scope: --boardui-scroll) {
+  @media (prefers-reduced-motion: no-preference) {
+    .boardui-scroll { timeline-scope: --boardui-scroll; }
+    .boardui-scroll-viewport { scroll-timeline: --boardui-scroll block; }
+    .boardui-scroll-edge {
+      display: block;
+      position: absolute;
+      inset: 0 0 auto;
+      height: 24px;
+      pointer-events: none;
+      z-index: 1;
+    }
+    .boardui-scroll-edge::before, .boardui-scroll-edge::after, .boardui-scroll-edge > span {
+      content: "";
+      position: absolute;
+      inset: 0 0 auto;
+      height: 24px;
+      opacity: 0;
+      animation: boardui-scroll-reveal auto linear both;
+      animation-timeline: --boardui-scroll;
+      animation-range: 0px 24px;
+    }
+    .boardui-scroll-edge::before {
+      backdrop-filter: blur(1px);
+      mask-image: linear-gradient(black, transparent);
+    }
+    .boardui-scroll-edge::after {
+      height: 16px;
+      backdrop-filter: blur(4px);
+      mask-image: linear-gradient(black, transparent);
+    }
+    .boardui-scroll-edge > span {
+      z-index: 1;
+      background: linear-gradient(var(--boardui-scroll-surface, var(--color-background-primary-default)), transparent);
+    }
+    @keyframes boardui-scroll-reveal { to { opacity: 1; } }
+  }
+}
+/* END BOARDUI TOKENS */

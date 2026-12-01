@@ -1,12 +1,15 @@
 <!DOCTYPE html>
+{% from "_feedback_boot.html" import boot_head, boot_spin %}
 <html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"><title>登录 · 区域报表</title>
   <link rel="icon" href="/ds/brand/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="16x16" href="/ds/brand/icon-16.png">
   <link rel="icon" type="image/png" sizes="32x32" href="/ds/brand/icon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/ds/brand/icon-180.png">
-  <meta name="theme-color" content="#1677ff">
+  <meta name="theme-color" content="#ffffff">
 <style>{{ ds_css|safe }}</style>
+{{ boot_head() }}
 </head><body class="ant-login-page">
+{{ boot_spin("正在加载登录页面…") }}
 {{ ds_sprite|safe }}
 <form class="ant-card ant-login-card" method="post" action="/login" autocomplete="on">
   <img class="ant-login-logo" src="/ds/brand/logo-blue.png" srcset="/ds/brand/logo-blue@2x.png 2x" alt="猛士" height="28">
@@ -23,5 +26,5 @@
   {% else %}<p><a class="ant-btn ant-btn-primary" href="/auth/oidc/login?next={{ next|urlencode }}"><svg class="ai" aria-hidden="true"><use href="#i-user"/></svg>使用单点登录</a></p>{% endif %}
 </form>
 <script>{{ ds_cards|safe }}</script>
-<script>{{ ds_feedback|safe }}</script>
+<script id="antd-feedback">{{ ds_feedback|safe }}</script>
 </body></html>

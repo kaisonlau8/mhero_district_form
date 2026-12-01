@@ -8,36 +8,30 @@
   <link rel="icon" type="image/png" sizes="16x16" href="/static/brand/icon-16.png">
   <link rel="icon" type="image/png" sizes="32x32" href="/static/brand/icon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/static/brand/icon-180.png">
-  <meta name="theme-color" content="#1677ff">
+  <meta name="theme-color" content="#ffffff">
   <style>{{ ds_css()|safe }}</style>
   <style>
     :root {
-      --blue: #1677ff;
-      --orange: #ff8800;
-      --red: #f5222d;
-      --turquoise: #00b578;
-      --gray: #8f959e;
-      --bg: #f5f5f5;
-      --card-bg: #fff;
-      --text: #1f2329;
-      --border: #dee0e3;
+      --orange: var(--color-status-yellow-text);
+      --turquoise: var(--color-state-success-text);
+      --card-bg: var(--color-background-primary-default);
     }
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); line-height: 1.6; }
     /* 顶栏用设计系统钩子（.topbar/.in/.menu/.mi）：桌面水平菜单；<=860px cards.js 自动
        插入汉堡并把 .menu 收成右侧抽屉（开合/遮罩/Escape/点链接关闭/锁滚动均由 cards.js 驱动）。
        移动端顶栏高度/固定定位/安全区/汉堡尺寸全部交给设计系统，不再在页面里写 56px。 */
-    .nav { background: var(--card-bg); border-bottom: 1px solid var(--border); }
+    .nav { border-bottom-color: var(--color-separator-border); }
     @media (min-width: 861px) {
       .nav { position: sticky; top: 0; z-index: var(--ant-z-topbar); }
     }
     .nav .in { max-width: 960px; margin: 0 auto; padding: 0 16px; display: flex; align-items: center; gap: 12px; min-height: 56px; }
-    .nav h1 { font-size: 16px; font-weight: 600; color: var(--text); display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+    .nav h1 { font: var(--type-headline); display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
     .nav .brand-logo { height: 28px; width: auto; display: block; }
     .menu { display: flex; align-items: center; gap: 4px; min-width: 0; }
-    .nav .menu a { color: var(--text); text-decoration: none; font-size: 14px; padding: 6px 12px; border-radius: 4px; white-space: nowrap; }
-    .nav .menu a:hover { background: var(--bg); color: var(--blue); }
-    .nav .menu a.cur { color: #1677ff; background: #e6f4ff; font-weight: 600; }
+    .nav .menu a { color: var(--color-text-secondary); text-decoration: none; font: var(--type-body-medium); padding: 8px 12px; border-radius: var(--radius-2lg); white-space: nowrap; }
+    @media (hover: hover) {
+      .nav .menu a:hover { background: var(--color-dropdown-item-hover-background); color: var(--color-text-primary); }
+    }
+    .nav .menu a.cur { color: var(--color-button-ghost-foreground); background: var(--color-pill-tab-blue-selected-background); font-weight: 600; }
     .nav-meta { margin-left: auto; color: var(--gray); font-size: 13px; white-space: nowrap; }
     /* 汉堡按钮由 cards.js 自动插入，尺寸/位置/层级走设计系统 4.6。 */
     @media (max-width: 860px) {
@@ -58,43 +52,31 @@
       body:has(.nav.open) { overflow: hidden; }
     }
     .container { max-width: 960px; margin: 24px auto; padding: 0 16px; }
-    .card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; padding: 20px; margin-bottom: 16px; }
-    .card h2 { font-size: 16px; font-weight: 600; margin-bottom: 12px; }
+    .card { padding: 20px; }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 16px; margin-bottom: 16px; }
-    .stat { padding: 16px; background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; text-align: center; }
-    .stat .num { font-size: 22px; font-weight: 700; color: var(--blue); }
-    .stat .label { font-size: 13px; color: var(--gray); }
-    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 8px 16px; border: none; border-radius: 4px; font-family: inherit; font-size: 14px; line-height: 1.5; vertical-align: middle; cursor: pointer; text-decoration: none; text-align: center; }
-    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
-    .btn-primary { background: var(--blue); color: #fff; }
-    .btn-primary:hover { background: #2860e0; }
-    .btn-outline { background: transparent; border: 1px solid var(--border); color: var(--text); }
-    .btn-outline:hover { border-color: var(--blue); color: var(--blue); }
-    .btn-danger { background: var(--red); color: #fff; }
-    .btn-success { background: var(--turquoise); color: #fff; }
-    .btn-warning { background: var(--orange); color: #fff; }
-    .btn-sm { padding: 4px 10px; font-size: 13px; }
+    .stat { padding: 16px; }
+    .stat .num { font: var(--type-title-1); }
+    .stat .label { font: var(--type-body-2); }
     .field { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
     .field label { font-size: 14px; min-width: 72px; color: var(--text); }
-    .field input[type="number"], .field select, .field input[type="file"] {
-      padding: 6px 12px; border: 1px solid var(--border); border-radius: 4px; font-size: 14px; background: #fff;
+    .field input[type="number"], .field select, .field input[type="file"], .actions input[type="file"] {
+      padding: 6px 12px; min-height: 36px; border: 1px solid var(--color-border-button-default);
+      border-radius: var(--radius-2lg); font: var(--type-body); background: var(--card-bg);
     }
     .check { display: flex; align-items: center; gap: 8px; font-size: 14px; }
-    .check input { width: 16px; height: 16px; }
+    .check input { width: 16px; height: 16px; accent-color: var(--color-accent-600); }
     .muted { color: var(--gray); font-size: 13px; }
-    .ok { color: var(--turquoise); } .bad { color: var(--red); }
-    .badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 500; }
-    .badge-red { background: #fff1f0; color: #cf1322; }
-    .badge-green { background: #e8f8ee; color: var(--turquoise); }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th { background: var(--bg); text-align: left; padding: 8px 10px; font-weight: 600; border-bottom: 2px solid var(--border); }
-    td { padding: 8px 10px; border-bottom: 1px solid var(--border); }
+    .badge-red { background: var(--color-status-rose-background); color: var(--color-status-rose-text); }
+    .badge-green { background: var(--color-status-lime-background); color: var(--color-status-lime-text); }
+    th, td { padding: 8px 10px; }
     .actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
     pre.log {
-      background: #0b1020; color: #d1e7ff; padding: 12px; border-radius: 8px;
-      overflow: auto; max-height: 360px; font-size: 12px; margin-top: 12px;
+      background: var(--color-background-secondary-default); color: var(--color-text-primary);
+      padding: 12px; border: 1px solid var(--color-separator-border); border-radius: var(--radius-xl);
+      overflow: auto; max-height: 360px; font: var(--text-caption-1)/1.5 var(--font-mono);
     }
-    code { font-size: 12px; background: #f0f1f2; padding: 1px 5px; border-radius: 3px; overflow-wrap: anywhere; }
+    .log-wrap { --boardui-scroll-surface: var(--color-background-secondary-default); margin-top: 12px; }
+    code { font: var(--text-caption-1) var(--font-mono); background: var(--color-background-secondary-default); padding: 2px 4px; border-radius: 4px; overflow-wrap: anywhere; }
     input, select { max-width: 100%; min-width: 0; }
     .field .check { flex: 1 1 220px; min-width: 0; }
     .check input { flex: none; }
@@ -103,7 +85,7 @@
       .actions > input[type="file"] { width: 100%; }
     }
     footer { text-align: center; padding: 16px; color: var(--gray); font-size: 13px; }
-    a.link { color: var(--blue); text-decoration: none; font-size: 13px; }
+    a.link { color: var(--color-button-ghost-foreground); text-decoration: none; font: var(--type-body-2); }
     a.link:hover { text-decoration: underline; }
   </style>
 </head>

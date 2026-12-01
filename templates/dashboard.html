@@ -95,7 +95,12 @@
 <div class="card" style="border-left: 4px solid var(--turquoise);">
   <h2>运行状态</h2>
   <div id="status" class="muted" data-ds-skeleton>加载中…</div>
-  <div class="ds-collapse" data-ds-title="运行日志" data-ds-count="1"><pre class="log" id="log"></pre></div>
+  <div class="ds-collapse" data-ds-title="运行日志" data-ds-count="1">
+    <div class="boardui-scroll log-wrap">
+      <pre class="log boardui-scroll-viewport" id="log"></pre>
+      <div class="boardui-scroll-edge" aria-hidden="true"><span></span></div>
+    </div>
+  </div>
 </div>
 
 <script>

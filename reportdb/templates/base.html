@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+{% from "_feedback_boot.html" import boot_head, boot_spin %}
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
@@ -8,9 +9,10 @@
   <link rel="icon" type="image/png" sizes="16x16" href="/ds/brand/icon-16.png">
   <link rel="icon" type="image/png" sizes="32x32" href="/ds/brand/icon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/ds/brand/icon-180.png">
-  <meta name="theme-color" content="#1677ff">
-  {# 统一设计系统（Ant Design v5 视觉语言，纯 CSS）：tokens + 组件 + 旧 class 兼容层 #}
+  <meta name="theme-color" content="#ffffff">
+  {# BoardUI 浅色令牌与组件样式（内联，沿用原模板钩子）。 #}
   <style>{{ ds_css|safe }}</style>
+  {{ boot_head() }}
   {# reportdb 站点专属样式（仅此处；通用样式一律进 design-system/antd-lite.css）：
      ① 首页/门店「Excel 式」大表 table.xl（原 _home_css.html 迁入并 token 化）
      ② 备件矩阵 cell0/cell1 语义色  ③ 数据质量折叠 details.qa（外观对齐 ant-collapse） #}
@@ -18,7 +20,7 @@
     /* ---- ① table.xl 大表：表头/首二列粘性、合计行、名次角标、相对高低 ---- */
     .sheet {
       background: var(--ant-color-bg-container);
-      border: 1px solid var(--ant-color-split);
+      border: 1px solid var(--color-border-table);
       border-radius: var(--ant-radius-lg);
       box-shadow: var(--ant-shadow-card);
       overflow: auto;
@@ -26,8 +28,8 @@
       -webkit-overflow-scrolling: touch;
     }
     table.xl { width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--ant-font-size-table); }
-    table.xl th, table.xl td { padding: 8px 14px; text-align: right; border-bottom: 1px solid var(--ant-color-split); white-space: nowrap; }
-    table.xl thead th { position:sticky; top: 0; z-index: 3; background: var(--ant-table-header-bg); color: var(--ant-color-text); border-bottom: 1px solid var(--ant-color-border); cursor: default; vertical-align: bottom; }
+    table.xl th, table.xl td { padding: 8px 14px; text-align: right; border-bottom: 1px solid var(--color-border-table); white-space: nowrap; }
+    table.xl thead th { position:sticky; top: 0; z-index: 3; background: var(--ant-table-header-bg); color: var(--color-text-secondary); border-bottom: 1px solid var(--color-border-table); cursor: default; vertical-align: bottom; }
     table.xl thead th small { display: block; font-weight: 400; font-size: var(--ant-font-size-sm); color: var(--ant-color-text-secondary); }
     table.xl th:nth-child(2), table.xl td:nth-child(2) { position:sticky; left: 48px; z-index: 2; text-align: left; background: var(--ant-color-bg-container); font-weight: 600; min-width: 84px; border-right: 1px solid var(--ant-color-split); }
     table.xl th:first-child, table.xl td:first-child { position:sticky; left: 0; z-index: 2; background: var(--ant-color-bg-container); }
@@ -35,7 +37,7 @@
     table.xl tbody tr:nth-child(even) td { background: var(--ant-table-stripe-bg); }
     table.xl tbody tr:hover td { background: var(--ant-table-row-hover); }
     table.xl tr.tot td { background: var(--ant-primary-bg) !important; font-weight: 600; }
-    table.xl td .v { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; display: inline-block; }
+    table.xl td .v { font: var(--type-body-medium); font-variant-numeric: tabular-nums; display: inline-block; }
     table.xl td .s { display: block; font-size: var(--ant-font-size-sm); color: var(--ant-color-text-secondary); font-variant-numeric: tabular-nums; }
     table.xl td .rk { font-size: var(--ant-font-size-sm); color: var(--ant-color-text-tertiary); margin-left: 4px; }
     table.xl td.hi .v { color: var(--ant-success-text); }
@@ -127,6 +129,7 @@
   {% block head %}{% endblock %}
 </head>
 <body class="reportdb">
+  {{ boot_spin("正在加载报表…") }}
   {# 本地图标 sprite（阿里 Ant Design Icons，MIT）：<svg class="ai"><use href="#i-xxx"/></svg> #}
   {{ ds_sprite|safe }}
   {% set P = request.url.path %}
@@ -247,7 +250,7 @@ document.querySelectorAll('table.sortable').forEach(function(t){
 {# 移动端表格卡片化（<=768px，桌面端零影响）：自动补 data-label/data-card-title/data-cards-full #}
 <script>{{ ds_cards|safe }}</script>
 {# 交互反馈：Button loading / 页面 Spin / 上传进度 / message 轻提示 #}
-<script>{{ ds_feedback|safe }}</script>
+<script id="antd-feedback">{{ ds_feedback|safe }}</script>
 {% if user and user.role == 'readonly_admin' %}<script>
 document.querySelectorAll('form[method="post"]').forEach(function (f) {
   var a = f.getAttribute('action') || '';
