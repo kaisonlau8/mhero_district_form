@@ -31,6 +31,30 @@ from . import service
 
 STATE_COOKIE = "reportdb_oidc"
 
+GATEWAY_HOST = "sso-after-sales.m-hero.com"
+GATEWAY_REDIRECT_URI = "https://sso-after-sales.m-hero.com/report/auth/oidc/callback"
+GATEWAY_SSO_FRONT = "https://sso-after-sales.m-hero.com/sso"
+
+
+def _request_host(request) -> str:
+    headers = getattr(request, "headers", None)
+    def _h(name: str) -> str:
+        if headers is None:
+            return ""
+        get = getattr(headers, "get", None)
+        if get:
+            for key in (name, name.lower(), name.title(), "X-Forwarded-Host" if name.lower()=="x-forwarded-host" else name):
+                val = get(key)
+                if val:
+                    return str(val)
+        try:
+            return str(headers[name])
+        except Exception:
+            return ""
+    raw = (_h("x-forwarded-host") or _h("host") or "").split(",")[0].strip()
+    return raw.split("/")[0].split(":")[0].lower()
+
+
 
 def _http_json(url: str, data: dict | None = None, headers: dict | None = None, timeout: float = 15) -> dict:
     body = urllib.parse.urlencode(data).encode() if data is not None else None
@@ -68,6 +92,18 @@ class OidcBackend(AuthBackend):
         if not (self.issuer and self.client_id and self.redirect_uri):
             raise RuntimeError("OIDC 需要配置 REPORTDB_OIDC_ISSUER / CLIENT_ID / REDIRECT_URI")
 
+
+    def _redirect_uri_for(self, request=None) -> str:
+        if request is not None and _request_host(request) == GATEWAY_HOST:
+            return GATEWAY_REDIRECT_URI
+        return self.redirect_uri
+
+    def _authorize_endpoint(self, request=None) -> str:
+        if request is not None and _request_host(request) == GATEWAY_HOST:
+            return GATEWAY_SSO_FRONT + "/login/oauth/authorize"
+        return self._endpoints()["authorization_endpoint"]
+
+
     def _endpoints(self) -> dict:
         if self._disc is None:
             self._disc = _http_json(self.issuer + "/.well-known/openid-configuration")
@@ -84,10 +120,10 @@ class OidcBackend(AuthBackend):
         state = secrets.token_urlsafe(16)
         verifier = secrets.token_urlsafe(48)
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-        q = {"response_type": "code", "client_id": self.client_id, "redirect_uri": self.redirect_uri,
+        q = {"response_type": "code", "client_id": self.client_id, "redirect_uri": self._redirect_uri_for(request),
              "scope": os.getenv("REPORTDB_OIDC_SCOPES", "openid profile email"), "state": state,
              "code_challenge": challenge, "code_challenge_method": "S256"}
-        url = self._endpoints()["authorization_endpoint"] + "?" + urllib.parse.urlencode(q)
+        url = self._authorize_endpoint(request) + "?" + urllib.parse.urlencode(q)
         cookie = self._serializer().dumps({"s": state, "v": verifier, "n": next_url})
         return url, {STATE_COOKIE: cookie}
 
@@ -130,7 +166,7 @@ class OidcBackend(AuthBackend):
             raise AuthError("登录校验失败（state 不匹配）")
         ep = self._endpoints()
         tok = _http_json(ep["token_endpoint"], {
-            "grant_type": "authorization_code", "code": params["code"], "redirect_uri": self.redirect_uri,
+            "grant_type": "authorization_code", "code": params["code"], "redirect_uri": self._redirect_uri_for(request),
             "client_id": self.client_id, "client_secret": self.client_secret, "code_verifier": saved["v"]})
         if "access_token" not in tok:
             raise AuthError("IdP 没有返回 access_token")
@@ -142,8 +178,9 @@ class OidcBackend(AuthBackend):
             end = self._endpoints().get("end_session_endpoint")
         except Exception:  # noqa: BLE001
             return None
-        if end and self.redirect_uri:       # Casdoor only accepts a registered redirect URI; the callback sends a code-less visit on to /login
-            end += ("&" if "?" in end else "?") + urllib.parse.urlencode({"post_logout_redirect_uri": self.redirect_uri, "client_id": self.client_id})
+        uri = self._redirect_uri_for(request)
+        if end and uri:       # Casdoor only accepts a registered redirect URI; the callback sends a code-less visit on to /login
+            end += ("&" if "?" in end else "?") + urllib.parse.urlencode({"post_logout_redirect_uri": uri, "client_id": self.client_id})
         return end
 
 
