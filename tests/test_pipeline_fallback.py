@@ -11,12 +11,70 @@ INCIDENT = (
     "Target page, context or browser has been closed"
 )
 
+# Real 2026-12-01 08:30 failure: first source page toolbar never appeared.
+MIXBUTTON = (
+    "RuntimeError: DMS route /aftermarketMange/customerManagement/"
+    "maintenanceReminderTask opened but section.mixButton did not appear"
+)
+
 
 def test_page_closed_incident_is_recoverable():
     from pipeline_fallback import is_recoverable_crawl_failure
 
     crawl = {"status": "fatal_error", "error": INCIDENT, "fileCount": 0}
     assert is_recoverable_crawl_failure(crawl) is True
+
+
+def test_mixbutton_and_page_load_failures_are_recoverable():
+    from pipeline_fallback import is_recoverable_crawl_failure, will_retry_crawl
+
+    cases = [
+        {"status": "fatal_error", "error": MIXBUTTON, "fileCount": 0},
+        {"status": "fatal_error", "error": "TimeoutError: Timeout 15000ms exceeded while waiting for selector \"section.mixButton\""},
+        {"status": "fatal_error", "error": "RuntimeError: 导出按钮未找到: ['Export', '导出']"},
+    ]
+    assert all(is_recoverable_crawl_failure(case) for case in cases)
+    assert will_retry_crawl(attempt=1, max_attempts=2, crawl=cases[0]) is True
+    assert will_retry_crawl(attempt=2, max_attempts=2, crawl=cases[0]) is False
+
+
+def test_retry_after_recovery_allows_page_load_even_if_probe_fails():
+    from pipeline_fallback import should_retry_after_recovery
+
+    crawl = {"status": "fatal_error", "error": MIXBUTTON, "fileCount": 0}
+    failed_refresh = {
+        "ok": False,
+        "action": "refresh_dashboard",
+        "status": "other",
+        "detail": "inspect failed",
+    }
+    assert should_retry_after_recovery(
+        crawl=crawl, recovery=failed_refresh, attempt=1, max_attempts=2
+    ) is True
+    assert should_retry_after_recovery(
+        crawl=crawl, recovery=failed_refresh, attempt=2, max_attempts=2
+    ) is False
+    assert should_retry_after_recovery(
+        crawl=crawl,
+        recovery={"ok": True, "action": "refresh_dashboard", "status": "logged_in", "detail": "ok"},
+        attempt=1,
+        max_attempts=2,
+    ) is True
+
+
+def test_retry_after_recovery_stops_on_logout_without_login():
+    from pipeline_fallback import should_retry_after_recovery
+
+    crawl = {"status": "fatal_error", "error": "RuntimeError: Login page detected. Log in first."}
+    quiet = {
+        "ok": False,
+        "action": "auto_login",
+        "status": "logged_out",
+        "detail": "auto_login:skipped:quiet",
+    }
+    assert should_retry_after_recovery(
+        crawl=crawl, recovery=quiet, attempt=1, max_attempts=2
+    ) is False
 
 
 def test_cdp_and_login_failures_are_recoverable():
@@ -340,6 +398,91 @@ def test_pipeline_notifies_once_when_retries_exhausted(pipeline, monkeypatch, ca
     assert builds == []
     assert len(sent) == 1
     assert sent[0]["status"] == "crawl_fatal_error"
+    assert "final status=crawl_fatal_error" in log
+    assert "attempt 2/2" in log
+
+
+def test_pipeline_retries_mixbutton_and_notifies_only_on_success(pipeline, monkeypatch, capsys):
+    run_pipeline, root = pipeline
+    sent = _install_notify(monkeypatch)
+    calls = {"crawl": 0}
+
+    def crawl(**kwargs):
+        calls["crawl"] += 1
+        if calls["crawl"] == 1:
+            return {"status": "fatal_error", "error": MIXBUTTON, "fileCount": 0, "files": {}}
+        return {"status": "ok", "error": "", "fileCount": 7, "files": {}}
+
+    monkeypatch.setattr(run_pipeline, "crawl", crawl)
+    res = run_pipeline.run_pipeline(
+        year=2026,
+        quarter=4,
+        skip_notify=False,
+        max_attempts=2,
+        retry_backoff_seconds=0,
+        recover=lambda root: {"ok": True, "action": "refresh_dashboard", "status": "logged_in", "detail": "refreshed:ok"},
+    )
+    log = capsys.readouterr().out
+    assert calls["crawl"] == 2
+    assert res["status"] == "ok"
+    assert res["attempt"] == 2
+    assert sent == [{"status": "ok", "error": ""}]
+    assert "will retry" in log
+    assert "final status=ok" in log
+
+
+def test_pipeline_mixbutton_retries_even_if_recovery_probe_fails(pipeline, monkeypatch, capsys):
+    run_pipeline, root = pipeline
+    sent = _install_notify(monkeypatch)
+    calls = {"crawl": 0}
+
+    def crawl(**kwargs):
+        calls["crawl"] += 1
+        if calls["crawl"] == 1:
+            return {"status": "fatal_error", "error": MIXBUTTON, "fileCount": 0, "files": {}}
+        return {"status": "ok", "error": "", "fileCount": 7, "files": {}}
+
+    monkeypatch.setattr(run_pipeline, "crawl", crawl)
+    res = run_pipeline.run_pipeline(
+        year=2026,
+        quarter=4,
+        skip_notify=False,
+        max_attempts=2,
+        retry_backoff_seconds=0,
+        recover=lambda root: {"ok": False, "action": "refresh_dashboard", "status": "other", "detail": "inspect failed"},
+    )
+    log = capsys.readouterr().out
+    assert calls["crawl"] == 2
+    assert res["status"] == "ok"
+    assert sent == [{"status": "ok", "error": ""}]
+    assert "still retrying transient page-load failure" in log
+
+
+def test_pipeline_notifies_once_when_mixbutton_retries_exhausted(pipeline, monkeypatch, capsys):
+    run_pipeline, root = pipeline
+    sent = _install_notify(monkeypatch)
+    builds = []
+    monkeypatch.setattr(run_pipeline, "build_from_download", lambda *a, **k: builds.append(1))
+
+    def crawl(**kwargs):
+        return {"status": "fatal_error", "error": MIXBUTTON, "fileCount": 0, "files": {}}
+
+    monkeypatch.setattr(run_pipeline, "crawl", crawl)
+    res = run_pipeline.run_pipeline(
+        year=2026,
+        quarter=4,
+        skip_notify=False,
+        max_attempts=2,
+        retry_backoff_seconds=0,
+        recover=lambda root: {"ok": True, "action": "refresh_dashboard", "status": "logged_in", "detail": "refreshed:ok"},
+    )
+    log = capsys.readouterr().out
+    assert res["status"] == "crawl_fatal_error"
+    assert res["attempt"] == 2
+    assert builds == []
+    assert len(sent) == 1
+    assert sent[0]["status"] == "crawl_fatal_error"
+    assert MIXBUTTON.split(":")[-1].strip()[:20] in sent[0]["error"] or "mixButton" in sent[0]["error"]
     assert "final status=crawl_fatal_error" in log
     assert "attempt 2/2" in log
 

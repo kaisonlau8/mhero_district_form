@@ -2,6 +2,8 @@
 
 Feishu is intentionally not sent for an attempt that will be retried. The VIP
 auto-login module is optional: this repo never stores DMS credentials.
+Transient page-load failures (missing mixButton, control timeouts) are retried
+even if the recovery probe is imperfect; logout is not retried without auto-login.
 """
 
 from __future__ import annotations
@@ -42,6 +44,25 @@ _RECOVERABLE_MARKERS = (
     "session closed",
     "browser disconnected",
     "most likely the page has been closed",
+    # Transient first-page / source-page load failures (2026-12-01 08:30):
+    # "DMS route ... opened but section.mixButton did not appear"
+    "mixbutton",
+    "did not appear",
+    "timeout",
+    "waiting for",
+    "导出按钮未找到",
+    "未找到指标列",
+    "未找到指标单元格",
+    "locator.",
+)
+
+# Auth/logout only: retried after official auto-login, never in a tight loop.
+_AUTH_MARKERS = (
+    "login page",
+    "log in first",
+    "logged_out",
+    "logged out",
+    "need login",
 )
 
 
@@ -90,6 +111,48 @@ def will_retry_crawl(
     if attempt >= max_attempts:
         return False
     return is_recoverable_crawl_failure(crawl)
+
+
+def is_auth_or_logout_failure(crawl: dict | None, recovery: dict | None = None) -> bool:
+    """True when the session is (or was) on a login page, or auto-login failed."""
+    if isinstance(recovery, dict):
+        status = str(recovery.get("status") or "").lower()
+        action = str(recovery.get("action") or "").lower()
+        detail = str(recovery.get("detail") or "").lower()
+        if "logged_out" in status or status in {"login", "sso"}:
+            return True
+        if action == "auto_login" and not recovery.get("ok"):
+            return True
+        if any(marker in detail for marker in _AUTH_MARKERS):
+            return True
+    if not isinstance(crawl, dict):
+        return False
+    error = str(crawl.get("error") or "").strip().lower()
+    return any(marker in error for marker in _AUTH_MARKERS)
+
+
+def should_retry_after_recovery(
+    *,
+    crawl: dict | None,
+    recovery: dict | None,
+    attempt: int,
+    max_attempts: int,
+) -> bool:
+    """Continue the official full-pipeline retry after a recovery step.
+
+    A successful recovery always continues. A failed recovery still continues
+    for transient page-load errors (mixButton missing, timeouts). Auth/logout
+    failures only continue when auto-login actually restored the session.
+    """
+    if attempt >= max_attempts:
+        return False
+    if not is_recoverable_crawl_failure(crawl):
+        return False
+    if isinstance(recovery, dict) and recovery.get("ok"):
+        return True
+    if is_auth_or_logout_failure(crawl, recovery):
+        return False
+    return True
 
 
 def should_notify_pipeline(*, dry_run: bool, skip_notify: bool, will_retry: bool) -> bool:

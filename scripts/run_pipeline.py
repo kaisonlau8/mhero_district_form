@@ -26,6 +26,7 @@ from pipeline_fallback import (  # noqa: E402
     resolve_backoff_seconds,
     resolve_max_attempts,
     should_notify_pipeline,
+    should_retry_after_recovery,
     will_retry_crawl,
 )
 from time_utils import beijing_strftime, ensure_beijing_tz  # noqa: E402
@@ -215,7 +216,12 @@ def run_pipeline(
                     f"[pipeline] recovery action={recovery['action']} "
                     f"status={recovery['status']} detail={recovery['detail']}"
                 )
-                if not recovery["ok"]:
+                if not should_retry_after_recovery(
+                    crawl=crawl_result,
+                    recovery=recovery,
+                    attempt=attempt,
+                    max_attempts=max_attempts,
+                ):
                     print("[pipeline] recovery unusable; not retrying")
                     result["status"] = f"crawl_{status}"
                     result["error"] = (
@@ -224,6 +230,12 @@ def run_pipeline(
                     )
                     print(f"[pipeline] final status={result['status']} attempts={attempt}")
                     return _persist_and_notify(result, dry_run=False, skip_notify=skip_notify)
+
+                if not recovery["ok"]:
+                    print(
+                        "[pipeline] recovery unusable; still retrying transient "
+                        "page-load failure with a fresh crawl"
+                    )
 
                 result["status"] = "retrying"
                 result["error"] = err
