@@ -1,15 +1,6 @@
 {% extends "base.html" %}
 {% block head %}
 <style>
-  /* weekly-topbar-flat */
-  @media (min-width: 861px) {
-    body:has(#shot-operation) .topbar { position: static; }
-    body:has(.shot-view) .topbar { display: none !important; }
-  }
-  body:has(.shot-view) .ant-page-header,
-  body:has(.shot-view) .weekly-edit,
-  body:has(.shot-view) .history-card,
-  body:has(.shot-view) details.weekly-audit { display: none !important; }
   .demo-banner { margin: 0 0 12px; padding: 8px 12px; background: var(--ant-warning-bg); color: var(--ant-warning-text); font: var(--type-headline); border-radius: var(--radius-2lg); }
   .board { background: var(--color-background-primary-default); border: 1px solid var(--color-border-button-default); border-radius: var(--radius-2-5xl); box-shadow: var(--shadow-card); padding: 24px; margin: 0 0 16px; }
   .board h2 { margin: 0 0 4px; font: var(--type-title-1); }
@@ -26,7 +17,6 @@
   .up { color: var(--ant-success-text); font-weight: 600; }
   .down { color: var(--ant-error-text); font-weight: 600; }
   .flat { color: var(--color-text-secondary); font-weight: 600; }
-  body:has(.shot-view) .container { padding-left: 12px; padding-right: 12px; }
   .bar-chart { margin: 8px 0 22px; }
   .bar-chart h3 { margin: 0 0 8px; font: var(--type-title-2); }
   .legend { font: var(--type-body); color: var(--color-text-secondary); margin-bottom: 4px; }
@@ -77,13 +67,6 @@
     details.weekly-edit form { display: grid; gap: 6px; margin: 8px 0; }
     details.weekly-edit textarea { display: block; }
   }
-  @media print {
-    .topbar, .ant-header, .weekly-edit, .history-card, .switch { display: none !important; }
-    .metric-scroll { overflow: visible; }
-    .metric-scroll > table.kpi-sheet { min-width: 0; }
-    .month-scroll { overflow: visible; }
-    .month-scroll > table.month-sheet { min-width: 0; }
-  }
   .month-scroll { overflow-x: auto; max-width: 100%; }
   table.month-sheet { border-collapse: separate; border-spacing: 0; min-width: 720px; }
   table.month-sheet th, table.month-sheet td { border: 1px solid var(--color-border-table); padding: 8px 10px; text-align: center; white-space: nowrap; }
@@ -92,31 +75,44 @@
   table.month-sheet thead th.lab { background: var(--ant-table-header-bg); }
   table.month-sheet tr.is-nation td { background: var(--ant-primary-bg); font-weight: 600; }
   table.month-sheet tr.is-nation td.lab { background: var(--ant-primary-bg); }
+  @media print {
+    .topbar, .ant-header, .ant-page-header-actions, .weekly-edit, .history-card, .switch { display: none !important; }
+    .metric-scroll, .month-scroll { overflow: visible; }
+    .metric-scroll > table.kpi-sheet, .month-scroll > table.month-sheet { min-width: 0; }
+  }
 </style>
 {% endblock %}
 {% block body %}
-<div class="{{ 'shot-view' if view else '' }}">
+{% set week_query = '?week=' ~ model.week_start ~ '&tab=' ~ tab %}
 {% if demo %}<p class="demo-banner">示例数据，非实际经营数据</p>{% endif %}
-<header class="ant-page-header">
+<header class="ant-page-header"{% if shot %} data-weekly-shot="{{ shot }}"{% endif %}>
   <div class="ant-page-header-heading">
-    <h1>猛士周报</h1>
+    <h1>猛士周报{% if shot %} · 截图{% endif %}</h1>
+    {% if not shot %}
     <div class="ant-page-header-sub">每周看一次。经营数据有当年月经营数据和季度环比。服务指标单独看。</div>
+    {% endif %}
   </div>
-  <form class="ant-page-header-actions" method="get" action="{{ '/reports/weekly/demo' if demo else '/reports/weekly' }}">
+  <form class="ant-page-header-actions" method="get">
     {% if not demo %}
+    <input type="hidden" name="tab" value="{{ tab }}">
+    {% if shot %}<input type="hidden" name="view" value="{{ shot }}">{% endif %}
     <label>周次
       <select class="ant-select" name="week" aria-label="周次" onchange="this.form.submit()">
         {% for w in model.weeks %}<option value="{{ w.start }}" {% if w.start == model.week_start %}selected{% endif %}>{{ w.label }}</option>{% endfor %}
       </select>
     </label>
     {% endif %}
-    <a class="ant-btn" href="{{ '/reports/weekly/demo' if demo else '/reports/weekly' }}?week={{ model.week_start }}&view=months">截图：当年月经营数据</a>
-    <a class="ant-btn" href="{{ '/reports/weekly/demo' if demo else '/reports/weekly' }}?week={{ model.week_start }}&view=quarter">截图：季度环比</a>
-    <a class="ant-btn" href="{{ '/reports/weekly/demo' if demo else '/reports/weekly' }}?week={{ model.week_start }}&view=indicators">截图：服务指标</a>
-    {% if model.can_import and not demo %}<a class="ant-btn" href="/reports/weekly/import?week={{ model.week_start }}">导入 Excel</a>{% endif %}
+    {% if shot %}
+    <a class="ant-btn" href="{{ week_query }}">返回完整周报</a>
+    {% else %}
+    <a class="ant-btn" href="{{ week_query }}&amp;view=months">截图：当年月经营数据</a>
+    <a class="ant-btn" href="{{ week_query }}&amp;view=quarter">截图：季度环比</a>
+    <a class="ant-btn" href="{{ week_query }}&amp;view=indicators">截图：服务指标</a>
+    {% if model.can_import %}<a class="ant-btn" href="weekly/import{{ week_query }}">导入 Excel</a>{% endif %}
+    {% endif %}
   </form>
 </header>
-{% if msg %}<div class="ant-alert ant-alert-success"><div class="ant-alert-content">{{ msg }}</div></div>{% endif %}
+{% if msg and not shot %}<div class="ant-alert ant-alert-success"><div class="ant-alert-content">{{ msg }}</div></div>{% endif %}
 
 {% macro bars(panel, field, title, unit) %}
 <div class="bar-chart" data-chart="{{ field }}">
@@ -173,29 +169,34 @@
 {{ bars(panel, 'vehicles', '各区来厂车辆数（去重）', '辆') | safe }}
 {% endmacro %}
 
-{% if not view or view == 'months' or view == 'quarter' %}
+{% if shot != 'indicators' %}
 <section class="board" id="shot-operation">
-  <h2>经营数据</h2>
+  <h2>{{ '当年月经营数据' if shot == 'months' else '经营数据' }}</h2>
+  {% if not shot %}
   <div class="switch" data-operation-tabs>
-    <a class="{{ 'on' if view != 'quarter' else '' }}" href="?week={{ model.week_start }}&view=months">当年月经营数据</a>
-    <a class="{{ 'on' if view == 'quarter' else '' }}" href="?week={{ model.week_start }}&view=quarter">季度环比</a>
+    {% for key, label in (('months', '当年月经营数据'), ('quarter', '季度环比')) %}
+    <a{% if tab == key %} class="on" aria-current="page"{% endif %} href="?week={{ model.week_start }}&amp;tab={{ key }}">{{ label }}</a>
+    {% endfor %}
   </div>
-  {% if view == 'quarter' %}
+  {% endif %}
+  {% if (shot or tab) == 'quarter' %}
   <article id="shot-quarter">
     <h3 style="font-size:22px;margin:8px 0">季度环比</h3>
     <p class="src-line">来自DMS收款报表</p>
     {% if model.operation.quarter.current %}{{ board(model.operation.quarter) | safe }}{% else %}<p class="src-line">未导入</p>{% endif %}
   </article>
+  {% if not shot %}
   <details class="weekly-audit">
     <summary>比对方式和核对</summary>
     <p>{{ model.operation.note }}</p>
     {% if model.operation.quarter.progress_note %}<p>{{ model.operation.quarter.progress_note }} {{ model.operation.quarter.default_note }}</p>{% endif %}
     {% if model.operation.quarter.reconcile %}<p>{{ model.operation.quarter.reconcile.warning }}</p>{% endif %}
   </details>
+  {% endif %}
   {% else %}
   <article id="shot-months">
   <p class="src-line">来自DMS收款报表。截止 {{ model.operation.months.as_of }}。</p>
-  <div class="month-scroll" role="region" aria-label="当年月经营数据" tabindex="0">
+  <div class="month-scroll table-scroll" data-ds-primary role="region" aria-label="当年月经营数据" tabindex="0">
     <table class="month-sheet" data-cards="off">
       <thead>
         <tr>
@@ -229,12 +230,12 @@
 </section>
 {% endif %}
 
-{% if not view or view == 'indicators' %}
+{% if not shot or shot == 'indicators' %}
 <section class="board" id="shot-kpi">
   <h2>服务指标</h2>
   <p class="src-line">使用系统计算结果{% if model.indicators.status == 'ready' %}　数据日期 {{ model.indicators.snapshot_date }}{% endif %}</p>
   {% if model.indicators.status == 'ready' %}
-  <div class="metric-scroll" role="region" aria-label="服务指标表" tabindex="0">
+  <div class="metric-scroll table-scroll" data-ds-primary role="region" aria-label="服务指标表" tabindex="0">
   <table class="kpi-sheet" data-cards="off">
     <thead>
       <tr>
@@ -262,22 +263,25 @@
   <p class="src-line">待计算</p>
   <p class="reason">原因：未填写</p>
   {% endif %}
+  {% if not shot %}
   <details class="weekly-audit">
     <summary>计算说明</summary>
     <p>{{ model.indicators.period_note }}</p>
     {% if model.indicators.computed_at %}<p>计算时间 {{ model.indicators.computed_at }}</p>{% endif %}
   </details>
+  {% endif %}
 </section>
 {% endif %}
 
-{% if not view %}
+{% if not shot and not demo %}
 {% if model.can_edit %}
 <details class="weekly-edit" id="weekly-edit">
   <summary>填写原因</summary>
   {% for region, body in model.commentary.items() %}
-  <form method="post" action="/reports/weekly/commentary">
+  <form method="post" action="weekly/commentary">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="week" value="{{ model.week_start }}">
+    <input type="hidden" name="tab" value="{{ tab }}">
     <input type="hidden" name="region" value="{{ region }}">
     <label>{{ region }} <textarea class="note" name="body" aria-label="{{ region }}原因">{{ body }}</textarea></label>
     <button class="ant-btn" type="submit">保存</button>
@@ -295,13 +299,13 @@
       <tbody>
         {% for h in model.history %}
         <tr>
-          <td><a href="/reports/weekly?week={{ h.week_start }}">{{ h.week_start }}</a></td>
+          <td><a href="?week={{ h.week_start }}&amp;tab={{ tab }}">{{ h.week_start }}</a></td>
           <td>{{ '经营' if h.kind == 'operation' else ('指标' if h.kind == 'indicators' else h.kind) }}</td>
           <td>{{ h.scope }}</td>
           <td>{{ h.period_start or '' }} 至 {{ h.period_end or '' }}</td>
           <td>{{ h.exported_at }}</td>
           <td>{{ '在用' if h.status == 'active' else '旧版' }}</td>
-          <td>{{ h.source_filename or '' }}{% if model.can_import and h.kind == 'operation' %} · <a href="/reports/weekly/imports/{{ h.id }}/source.xlsx">原件</a>{% endif %}</td>
+          <td>{{ h.source_filename or '' }}{% if model.can_import and h.kind == 'operation' %} · <a href="weekly/imports/{{ h.id }}/source.xlsx">原件</a>{% endif %}</td>
         </tr>
         {% else %}<tr><td colspan="7" class="gmiss">还没有记录。</td></tr>{% endfor %}
       </tbody>
@@ -309,8 +313,5 @@
     </div>
   </div>
 </section>
-{% else %}
-<div id="weekly-edit" hidden></div>
 {% endif %}
-</div>
 {% endblock %}

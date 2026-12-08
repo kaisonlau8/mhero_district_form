@@ -1624,51 +1624,58 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             ("版本历史", ["版本", "生效日期", "创建", "来源", "备件数", "计入数", "备注"], hist)])
 
     # ------------------------------------------------------------------ 猛士周报
-    def _weekly_ctx(request, conn, user, model, **extra):
-        model["can_import"] = user.role == "admin" and not getattr(user, "preview_admin", "")
-        model["can_edit"] = user.role in {"admin", "supervisor"} and not getattr(user, "preview_admin", "")
-        ctx = common(conn, request, None, user, need_snapshot=False)
-        return {**ctx, "model": model, **extra}
+    def _weekly_tab(tab: str, default: str = "months") -> str:
+        return tab if tab in {"months", "quarter"} else default
+
+    def _weekly_ctx(request, conn, user, model, *, view, tab, demo=False, msg=""):
+        # view 保留旧截图链接；tab 只控制完整周报的经营数据。
+        if view == "year":
+            view = "quarter"
+        shot = view if view in {"months", "quarter", "indicators"} else ""
+        tab = _weekly_tab(tab, default="quarter" if shot == "quarter" else "months")
+        can_write = not demo and not user.preview_admin
+        model["can_import"] = can_write and user.role == "admin"
+        model["can_edit"] = can_write and user.role in {"admin", "supervisor"}
+        return common(conn, request, None, user, need_snapshot=False, model=model, shot=shot, tab=tab, demo=demo, msg=msg)
+
+    def _weekly_updated(week, tab, msg):
+        # 导入和原因提交都是周报的子路径，相对跳转保留网关前缀。
+        query = urlencode({"week": week, "tab": tab, "msg": msg})
+        return RedirectResponse(f"../weekly?{query}", status_code=303)
 
     @app.get("/reports/weekly", response_class=HTMLResponse)
-    def weekly_page(request: Request, week: str = "", view: str = "", msg: str = "", conn=Depends(get_conn), user=Depends(login_required)):
+    def weekly_page(request: Request, week: str = "", view: str = "", tab: str = "", msg: str = "",
+                    conn=Depends(get_conn), user=Depends(login_required)):
         try:
             model = weekly_mod.build_weekly_page(conn, week or None)
         except weekly_mod.WeeklyImportError as exc:
             raise HTTPException(400, str(exc))
-        if view == "year":
-            view = "quarter"
-        if view not in {"quarter", "indicators", "months"}:
-            view = ""
-        return _TPL.TemplateResponse(request, "weekly.html", _weekly_ctx(request, conn, user, model, msg=msg, view=view, demo=False))
+        ctx = _weekly_ctx(request, conn, user, model, msg=msg, view=view, tab=tab)
+        return _TPL.TemplateResponse(request, "weekly.html", ctx)
 
     @app.get("/reports/weekly/demo", response_class=HTMLResponse)
-    def weekly_demo(request: Request, view: str = "months", conn=Depends(get_conn), user=Depends(login_required)):
-        if view == "year":
-            view = "quarter"
-        if view not in {"quarter", "indicators", "months"}:
-            view = "months"
-        model = weekly_mod.demo_board()
-        model["can_import"] = False
-        model["can_edit"] = False
-        return _TPL.TemplateResponse(request, "weekly.html", _weekly_ctx(request, conn, user, model, view=view, demo=True))
+    def weekly_demo(request: Request, view: str = "", tab: str = "", conn=Depends(get_conn), user=Depends(login_required)):
+        ctx = _weekly_ctx(request, conn, user, weekly_mod.demo_board(), view=view, tab=tab, demo=True)
+        return _TPL.TemplateResponse(request, "weekly.html", ctx)
 
     @app.get("/reports/weekly/import", response_class=HTMLResponse)
-    def weekly_import_page(request: Request, week: str = "", err: str = "", conn=Depends(get_conn), user=Depends(admin_required)):
-        return page(request, "weekly_import.html", conn, user, week=week, err=err)
+    def weekly_import_page(request: Request, week: str = "", tab: str = "", err: str = "",
+                           conn=Depends(get_conn), user=Depends(admin_required)):
+        return page(request, "weekly_import.html", conn, user, week=week, tab=_weekly_tab(tab), err=err)
 
     @app.post("/reports/weekly/import")
     def weekly_import_submit(request: Request, kind: str = Form(""), week: str = Form(""), period_start: str = Form(""),
                              period_end: str = Form(""), as_of: str = Form(""), exported_at: str = Form(""),
                              timezone: str = Form("+08:00"), stat_type: str = Form("收款"), report_type: str = Form("日报"),
                              year: str = Form(""), quarter: str = Form(""), span: str = Form(""),
-                             allow_revision: str = Form(""),
+                             allow_revision: str = Form(""), tab: str = Form(""),
                              csrf: str = Form(""), file: UploadFile = File(...), conn=Depends(get_conn),
                              user=Depends(admin_required)):
         check_csrf(user, csrf)
+        tab = _weekly_tab(tab)
         blob = file.file.read()
         if len(blob) > 30 * 1024 * 1024:
-            return page(request, "weekly_import.html", conn, user, week=week, err="文件超过 30MB")
+            return page(request, "weekly_import.html", conn, user, week=week, tab=tab, err="文件超过 30MB")
         try:
             if kind == "operation":
                 weekly_mod.import_operation(
@@ -1682,12 +1689,12 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     "服务考核指标不从 DMS 主表导入。收款工单数、总产值、车辆数只导入服务经营报表；指标用 reportdb 总表自算结果。"
                 )
         except (weekly_mod.WeeklyImportError, weekly_mod.SnapshotConflict, WeeklyParseError) as exc:
-            return page(request, "weekly_import.html", conn, user, week=week, err=str(exc))
-        return RedirectResponse(f"/reports/weekly?week={quote(week)}&msg={quote('已写入周快照')}", status_code=303)
+            return page(request, "weekly_import.html", conn, user, week=week, tab=tab, err=str(exc))
+        return _weekly_updated(week, tab, "已写入周快照")
 
     @app.post("/reports/weekly/commentary")
     def weekly_commentary(week: str = Form(""), region: str = Form(""), body: str = Form(""), csrf: str = Form(""),
-                          conn=Depends(get_conn), user=Depends(login_required)):
+                          tab: str = Form(""), conn=Depends(get_conn), user=Depends(login_required)):
         check_csrf(user, csrf)
         if user.role not in {"admin", "supervisor"} or getattr(user, "preview_admin", ""):
             raise HTTPException(403, "只有督导或管理员可以填写原因")
@@ -1695,7 +1702,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             weekly_mod.save_commentary(conn, week, region, body, user.username)
         except weekly_mod.WeeklyImportError as exc:
             raise HTTPException(400, str(exc))
-        return RedirectResponse(f"/reports/weekly?week={quote(week)}&msg={quote('已保存原因')}", status_code=303)
+        return _weekly_updated(week, _weekly_tab(tab), "已保存原因")
 
     @app.get("/reports/weekly/imports/{import_id}/source.xlsx")
     def weekly_source(import_id: int, conn=Depends(get_conn), user=Depends(admin_required)):

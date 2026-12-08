@@ -248,7 +248,8 @@ def save_commentary(conn, week_start: str, region: str, body: str, actor: str) -
 
 def build_weekly_page(conn, week: str | None = None, *, today: date | None = None) -> dict:
     today = today or date.today()
-    week_start = today - timedelta(days=today.weekday()) if not week else _monday(week)
+    current_week = today - timedelta(days=today.weekday())
+    week_start = _monday(week) if week else current_week
     week_end = week_start + timedelta(days=6)
     capture_own_indicators(conn, week_start.isoformat())
     known = [row[0] for row in conn.execute("SELECT name FROM regions ORDER BY sort_order")]
@@ -267,7 +268,7 @@ def build_weekly_page(conn, week: str | None = None, *, today: date | None = Non
     operation = _operation_section(active, week_start.isoformat(), scopes, known)
     operation["months"] = _month_section(active, week_start, week_end, today, scopes)
     indicators = _indicators_section(active.get(("indicators", week_start.isoformat(), "全国", "")))
-    weeks = {week_start.isoformat()}
+    weeks = {week_start.isoformat(), current_week.isoformat()}
     for row in conn.execute("SELECT DISTINCT week_start FROM weekly_imports"):
         weeks.add(row[0])
     history = []
@@ -280,7 +281,7 @@ def build_weekly_page(conn, week: str | None = None, *, today: date | None = Non
     return {
         "week_start": week_start.isoformat(),
         "week_end": week_end.isoformat(),
-        "is_current_week": week_start == today - timedelta(days=today.weekday()),
+        "is_current_week": week_start == current_week,
         "weeks": [{"start": item, "label": _week_label(item, today)} for item in sorted(weeks, reverse=True)],
         "operation": operation,
         "indicators": indicators,

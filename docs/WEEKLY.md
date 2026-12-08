@@ -29,7 +29,7 @@ deploy/ubuntu-weekly-crawl.sh uninstall --apply
 
 `install --apply` 只写当前用户的 crontab，不改共享时刻表。本仓库的 `refresh_block_reason` 只看钟点、不看星期，而且生产上的 keepalive 不在这个仓库里跑。把 14:45 写进去会让每天 14:42 到约 15:30 都停止强刷。所以安装明确不写这条。周任务只在真正运行时拿导出锁。要做仅周五的提前避让，必须先改正在运行 keepalive 的那份代码，不能在这里假装已经完成。
 
-页面：登录后打开「报表 → 猛士周报」。管理员在「导入 Excel」上传。命令行：
+页面：登录后打开「报表 → 猛士周报」。经营数据区的两个标签只切换经营数据，保留当前周次、服务指标和历史。页头的「截图」入口只展示所选板块，主导航仍可用；点「返回完整周报」可回到同一周次和原经营数据标签。管理员在「导入 Excel」上传。命令行：
 
 ```bash
 python -m reportdb.weekly_import operation \

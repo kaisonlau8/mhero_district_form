@@ -4,9 +4,11 @@ Install Playwright and its Chromium, or point REPORTDB_CHROMIUM at an isolated
 Chromium binary. Set REPORTDB_MOBILE_SHOTS to save the 390px audit screenshots.
 """
 import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 from types import SimpleNamespace
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
@@ -64,9 +66,9 @@ def audit_site(conn, tmp_path):
         routes = ["/login", "/", *[f"/tables/{slug}" for slug in (
             "summary", "region-indicators", "direct-stores", "spare-parts")],
             *[f"/data/{key}" for key in data], "/stores", f"/stores/{store}",
-            "/reports/daily", "/reports/weekly?week=2026-11-16&view=quarter",
+            "/reports/daily", "/reports/weekly?week=2026-11-16&tab=quarter",
             "/reports/weekly/demo?view=quarter",
-            "/reports/weekly/demo?view=months", "/reports/weekly/demo?view=indicators",
+            "/reports/weekly/demo?tab=months", "/reports/weekly/demo?view=indicators",
             "/reports/weekly/import", "/account/password", "/exemptions/new", "/exemptions/mine",
             "/exclusions/new", "/settings/exclusion-rules", "/settings/spare-parts",
             f"/settings/spare-parts/preview/{draft}", "/admin/users", f"/admin/users/{supervisor}/stores",
@@ -113,6 +115,8 @@ def test_reportdb_layout(chromium, audit_site, width):
             visible = page.locator(":is(.burger, [data-burger], .nav-toggle):visible")
             has_nav = path != "/login"
             expect_burger = mobile and has_nav
+            if has_nav:
+                check(page.locator("#topbar").is_visible(), "主导航顶栏不可见")
             check(burger.count() == int(has_nav), "汉堡 DOM 数量不符")
             check(visible.count() == int(expect_burger), "可见汉堡数量不符")
             if expect_burger and visible.count() == 1:
@@ -161,7 +165,7 @@ def test_reportdb_layout(chromium, audit_site, width):
                 check(page.locator(".hero-cards").first.evaluate(
                     "el => getComputedStyle(el).gridTemplateColumns.split(' ').length")
                     == (1 if mobile else 3), "经营摘要卡列数不符")
-            if path == "/reports/weekly/demo?view=months":
+            if path == "/reports/weekly/demo?tab=months":
                 tabs = page.locator("[data-operation-tabs]")
                 check(tabs.locator("a").count() == 2
                       and tabs.locator("a").nth(0).inner_text() == "当年月经营数据"
@@ -201,13 +205,13 @@ def test_reportdb_layout(chromium, audit_site, width):
                 check(scroll.evaluate("el => { el.scrollLeft = el.scrollWidth; return el.scrollLeft > 0; }")
                       == mobile, "服务指标未按断点仅在大表容器内横滚")
                 scroll.evaluate("el => { el.scrollLeft = 0; }")
-            if path == "/reports/weekly?week=2026-11-16&view=quarter":
+            if path == "/reports/weekly?week=2026-11-16&tab=quarter":
                 east = page.locator('#shot-quarter [data-chart="orders"] .vgroup').filter(has_text="华东")
                 check(east.locator('.vbar.prev[data-value="6"]').count() == 1, "未覆盖华东季度对比期")
                 check(page.locator("#shot-year").count() == 0 and "年度同比" not in page.content(),
                       "周报不应再显示年度入口")
             if path == "/reports/weekly/import" and mobile:
-                fields = page.locator('form[action="/reports/weekly/import"] :is(input, select):visible')
+                fields = page.locator('form[action="import"] :is(input, select):visible')
                 check(fields.evaluate_all("els => els.slice(0, -1).every(el => "
                       "el.getBoundingClientRect().width >= 240 && el.getBoundingClientRect().height >= 44)"),
                       "周报导入栏未铺满，或触控高度不足")
@@ -219,8 +223,10 @@ def test_reportdb_layout(chromium, audit_site, width):
                 out.mkdir(parents=True, exist_ok=True)
                 url = urlsplit(path)
                 filename = url.path.strip("/").replace("/", "-") or "home"
-                if url.query.startswith("view="):
-                    filename += "-" + url.query.removeprefix("view=")
+                filters = parse_qs(url.query)
+                panel = filters.get("view") or filters.get("tab")
+                if url.path.startswith("/reports/weekly") and panel:
+                    filename += "-" + panel[0]
                 page.screenshot(path=out / f"{filename}.png", full_page=True, animations="disabled")
             fits()
             check(not errors, f"脚本错误：{errors}")
@@ -228,3 +234,164 @@ def test_reportdb_layout(chromium, audit_site, width):
     finally:
         context.close()
     assert not failures, "\n" + "\n".join(failures)
+
+
+@pytest.fixture()
+def weekly_gateway(audit_site):
+    """在本地模拟剥掉 /report 的网关，浏览器可实际跟随 303。"""
+    client, _ = audit_site
+
+    class Gateway(BaseHTTPRequestHandler):
+        def forward(self):
+            if not self.path.startswith("/report/"):
+                return self.send_error(404)
+            headers = {"X-Forwarded-Host": "sso-after-sales.m-hero.com"}
+            if "Content-Type" in self.headers:
+                headers["Content-Type"] = self.headers["Content-Type"]
+            body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            response = client.request(self.command, self.path.removeprefix("/report"), headers=headers,
+                                      content=body, follow_redirects=False)
+            if urlsplit(response.headers.get("location", "")).netloc:
+                return self.send_error(502, "Unexpected external redirect")
+            self.send_response(response.status_code)
+            for name, value in response.headers.items():
+                if name.lower() != "content-length":
+                    self.send_header(name, value)
+            content = response.content
+            ctype = response.headers.get("content-type", "")
+            if any(t in ctype for t in ("text/html", "text/css", "javascript")):
+                # 与线上 sso-after-sales 网关一致：把根绝对链接改写到 /report/ 前缀下。
+                for attr in (b'href="/', b'src="/', b'srcset="/', b'action="/', b'data-ds-back="/'):
+                    content = content.replace(attr, attr[:-1] + b'/report/')
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+
+        do_GET = do_POST = forward
+
+        def log_message(self, *_):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Gateway) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}"
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+@pytest.mark.parametrize("width", [390, 861])
+def test_weekly_navigation_after_actions(chromium, weekly_gateway, conn, width):
+    from playwright.sync_api import expect
+
+    # 超过 8 行的主表也应保持展开，可在容器内横滑。
+    conn.execute("INSERT INTO regions(name, sort_order) VALUES (?, ?)", ("测试区域", 100))
+    conn.commit()
+
+    mobile = width <= 860
+    context = chromium.new_context(viewport={"width": width, "height": 844}, is_mobile=mobile,
+                                   has_touch=mobile, reduced_motion="reduce", service_workers="block")
+    weekly_path = "/report/reports/weekly"
+    page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    topbar = page.locator("header#topbar")
+    menu = page.locator("#mainmenu")
+    burger = page.locator("#burger")
+    week_select = page.get_by_role("combobox", name="周次")
+
+    def assert_topbar():
+        expect(topbar).to_be_visible()
+        expect(topbar).to_have_css("position", "fixed" if mobile else "sticky")
+        assert topbar.bounding_box()["y"] == 0
+        expect(burger if mobile else menu).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+
+    def assert_week(week, view=None):
+        url = urlsplit(page.url)
+        query = parse_qs(url.query)
+        assert url.path == weekly_path and query["week"] == [week] and query["tab"] == ["quarter"]
+        assert query.get("view") == ([view] if view else None)
+        expect(week_select).to_have_value(week)
+        assert_topbar()
+
+    try:
+        week = "2026-11-23"
+        archived = "2026-11-16"
+        page.goto(f"{weekly_gateway}{weekly_path}?week={week}")
+        assert_topbar()
+        month_table = page.locator(".month-scroll > table")
+        expect(month_table).to_be_visible()
+        assert month_table.locator("tbody tr").count() > 8
+        page.locator("[data-operation-tabs]").get_by_role("link", name="季度环比").click()
+        assert_week(week)
+        expect(page.locator("#shot-quarter")).to_be_visible()
+        expect(page.locator("#shot-kpi")).to_be_visible()
+        expect(page.locator(".history-card")).to_be_visible()
+
+        for view, label in (("months", "当年月经营数据"), ("quarter", "季度环比"), ("indicators", "服务指标")):
+            page.get_by_role("link", name=f"截图：{label}").click()
+            assert_week(week, view)
+            expect(page.locator(".history-card")).to_have_count(0)
+            if view == "months":
+                if mobile:
+                    burger.click()
+                    expect(menu).to_be_visible()
+                menu.get_by_role("button", name="报表").click()
+                weekly_link = menu.get_by_role("link", name="猛士周报")
+                expect(weekly_link).to_be_visible()
+                expect(weekly_link).to_have_attribute("href", weekly_path)
+                page.keyboard.press("Escape")
+            if view == "indicators":
+                with page.expect_navigation():
+                    week_select.select_option(archived)
+                week = archived
+                assert_week(week, view)
+            page.get_by_role("link", name="返回完整周报").click()
+            assert_week(week)
+
+        current_week = week_select.locator("option").filter(has_text="（本周）").get_attribute("value")
+        if current_week != week:
+            with page.expect_navigation():
+                week_select.select_option(current_week)
+            assert_week(current_week)
+        history = page.locator(".history-card")
+        history.get_by_role("link", name=archived).first.click()
+        assert_week(archived)
+        with page.expect_download():
+            history.get_by_role("link", name="原件").first.click()
+        assert_week(archived)
+
+        audit = page.get_by_text("比对方式和核对", exact=True)
+        audit.click()
+        expect(page.locator("details.weekly-audit[open]")).to_have_count(1)
+        assert_topbar()
+        audit.click()
+        expect(page.locator("details.weekly-audit[open]")).to_have_count(0)
+        assert_topbar()
+
+        page.get_by_text("填写原因", exact=True).click()
+        reason = page.get_by_role("textbox", name="全国原因")
+        reason.fill("周报导航回归测试")
+        page.locator("#weekly-edit form").filter(has=reason).get_by_role("button", name="保存").click()
+        expect(page.get_by_text("已保存原因")).to_be_visible()
+        assert_week(archived)
+
+        page.get_by_role("link", name="导入 Excel").click()
+        assert urlsplit(page.url).path == weekly_path + "/import"
+        expect(page.locator('input[name="week"]')).to_have_value(archived)
+        assert_topbar()
+        page.get_by_role("link", name="返回周报").click()
+        assert_week(archived)
+
+        if mobile:
+            burger.click()
+        menu.get_by_role("button", name="报表").click()
+        menu.get_by_role("link", name="猛士周报").click()
+        assert page.url == weekly_gateway + weekly_path
+        assert_topbar()
+        assert not errors, errors
+    finally:
+        context.close()

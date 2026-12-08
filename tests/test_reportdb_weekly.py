@@ -2,9 +2,12 @@
 import io
 import json
 import os
+import re
 from datetime import date, datetime
 from decimal import Decimal
+from html import unescape
 from pathlib import Path
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
@@ -514,7 +517,6 @@ def test_collector_plans_without_dms_and_keeps_daily_schedule():
 
 
 def _login(client, username, password):
-    import re
     page = client.get("/login")
     token = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
     got = client.post("/login", data={"username": username, "password": password, "csrf": token, "next": "/"},
@@ -543,7 +545,7 @@ def test_weekly_page_nav_and_roles(conn, tmp_path):
     assert "服务指标" in page.text
     assert "收款工单数" in page.text
     assert "未导入" in page.text
-    quarter_note = viewer.get("/reports/weekly", params={"view": "quarter"})
+    quarter_note = viewer.get("/reports/weekly", params={"tab": "quarter"})
     assert "不是严格来厂台次" in quarter_note.text
     assert "万元" not in page.text
     assert "不含税" not in page.text
@@ -555,7 +557,6 @@ def test_weekly_page_nav_and_roles(conn, tmp_path):
     assert "猛士周报" in admin.get("/").text or admin.get("/reports/weekly").status_code == 200
     form = admin.get("/reports/weekly/import")
     assert form.status_code == 200
-    import re
     csrf = re.search(r'name="csrf" value="([^"]+)"', form.text).group(1)
     posted = admin.post(
         "/reports/weekly/import",
@@ -563,12 +564,15 @@ def test_weekly_page_nav_and_roles(conn, tmp_path):
             "csrf": csrf, "kind": "operation", "week": "2026-11-16", "span": "quarter",
             "period_start": "2026-10-01", "period_end": "2026-11-20",
             "exported_at": "2026-11-20 14:25:35", "timezone": "+08:00",
-            "stat_type": "收款", "report_type": "日报",
+            "stat_type": "收款", "report_type": "日报", "tab": "quarter",
         },
         files={"file": ("national.xlsx", national_blob(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
         follow_redirects=False,
     )
     assert posted.status_code == 303
+    imported = admin.get(urljoin(str(posted.url), posted.headers["location"]))
+    assert imported.status_code == 200 and "已写入周快照" in imported.text
+    assert 'id="shot-quarter"' in imported.text
     shown = admin.get("/reports/weekly", params={"week": "2026-11-16"})
     assert "经营数据" in shown.text and "当年月经营数据" in shown.text and "季度环比" in shown.text
     assert shown.text.find("当年月经营数据") < shown.text.find("季度环比")
@@ -576,12 +580,11 @@ def test_weekly_page_nav_and_roles(conn, tmp_path):
     assert "年度同比" not in shown.text and "shot-year" not in shown.text and "截图：年度" not in shown.text
     assert "来自DMS收款报表" in shown.text
     assert "未填写" in shown.text
-    assert "weekly-topbar-flat" in shown.text
     assert "shot-months" in shown.text and "shot-quarter" not in shown.text
     assert "view=months&metric" not in shown.text
     assert "产值（千元）" in shown.text and "收款工单数" in shown.text and "来厂车辆数（去重）" in shown.text
     assert "18.10" not in shown.text
-    quarter = admin.get("/reports/weekly", params={"week": "2026-11-16", "view": "quarter"})
+    quarter = admin.get("/reports/weekly", params={"week": "2026-11-16", "tab": "quarter"})
     assert "2026-10-01" in quarter.text and "2026-08-20" in quarter.text
     assert "实现默认" in quarter.text
     assert "上周同进度" not in quarter.text and "364" not in quarter.text
@@ -596,24 +599,27 @@ def test_weekly_page_nav_and_roles(conn, tmp_path):
     assert "不摊分" not in visible_op
     assert "差额保留" not in visible_op
     assert "不摊分" in shot_op
-    link = re.search(r'href="(/reports/weekly/imports/\d+/source.xlsx)"', shown.text)
+    link = re.search(r'href="(weekly/imports/\d+/source\.xlsx)"', shown.text)
     assert link
-    assert admin.get(link.group(1)).status_code == 200
-    assert viewer.get(link.group(1)).status_code == 403
+    source_url = urljoin(str(shown.url), link.group(1))
+    assert admin.get(source_url).status_code == 200
+    assert viewer.get(source_url).status_code == 403
     sup = TestClient(create_app(db))
     _login(sup, "sup1", "supervisor-password-1")
     sup_page = sup.get("/reports/weekly", params={"week": "2026-11-16"})
     csrf2 = re.search(r'name="csrf" value="([^"]+)"', sup_page.text).group(1)
     saved = sup.post("/reports/weekly/commentary", data={
-        "csrf": csrf2, "week": "2026-11-16", "region": "华东", "body": "",
-    }, follow_redirects=False)
-    assert saved.status_code == 303
+        "csrf": csrf2, "week": "2026-11-16", "region": "华东", "body": "", "tab": "quarter",
+    })
+    assert saved.history[0].status_code == 303
+    assert saved.status_code == 200 and "已保存原因" in saved.text
+    assert 'id="shot-quarter"' in saved.text
     again = sup.get("/reports/weekly", params={"week": "2026-11-16"}).text
     assert "出口车挂店导致" not in again
     assert "示例数据，非实际经营数据" not in again
     demo_q = admin.get("/reports/weekly/demo", params={"view": "quarter"})
     assert demo_q.status_code == 200
-    qchunk = demo_q.text.split('id="shot-quarter"', 1)[1].split("<details", 1)[0]
+    qchunk = demo_q.text.split('id="shot-quarter"', 1)[1].split("</article>", 1)[0]
     assert "示例数据，非实际经营数据" in demo_q.text
     assert "来自DMS收款报表" in qchunk
     assert 'data-chart="vehicles"' in qchunk
@@ -633,7 +639,7 @@ def test_weekly_page_nav_and_roles(conn, tmp_path):
     assert "shot-year" not in demo_y.text and "年度同比" not in demo_y.text and "去年同期" not in demo_y.text
     assert "上季度同期" in demo_y.text
     demo_i = admin.get("/reports/weekly/demo", params={"view": "indicators"})
-    ichunk = demo_i.text.split('id="shot-kpi"', 1)[1].split("<details", 1)[0]
+    ichunk = demo_i.text.split('id="shot-kpi"', 1)[1].split("</section>", 1)[0]
     assert "使用系统计算结果" in ichunk
     assert "暂无数据" in ichunk
     assert "首保实施率" in ichunk and "招揽实施率" in ichunk
@@ -644,6 +650,85 @@ def test_weekly_page_nav_and_roles(conn, tmp_path):
     assert "横轴" not in ichunk
     assert "calc.compute" not in ichunk
     assert "980" not in again
+
+
+@pytest.mark.parametrize("demo", [False, True])
+def test_weekly_tabs_and_screenshots(conn, tmp_path, demo):
+    from reportdb.webapp import create_app
+
+    service.create_user(conn, "weekly-admin", "weekly-password-1", role="admin")
+    client = TestClient(create_app(tmp_path / "t.sqlite3"))
+    _login(client, "weekly-admin", "weekly-password-1")
+    path = "/reports/weekly" + ("/demo" if demo else "")
+    week = "2026-11-16"
+    panels = {"months": "shot-months", "quarter": "shot-quarter", "indicators": "shot-kpi"}
+    topbar = '<header class="topbar" id="topbar"'
+
+    def assert_navigation(page):
+        assert page.status_code == 200
+        assert topbar in page.text and 'id="mainmenu"' in page.text
+        assert 'href="/reports/weekly" class="cur"' in page.text  # 应用输出根绝对链接，线上网关 sub_filter 改写到 /report/
+        css = "\n".join(re.findall(r"<style>(.*?)</style>", page.text, re.S))
+        css = re.sub(r"/\*.*?\*/|@media\s+print\s*\{(?:[^{}]|\{[^{}]*\})*\}", "", css, flags=re.S)
+        assert not re.search(
+            r"[.#]topbar\b\s*(?:,[^{}]*)?\{[^{}]*\b(?:display\s*:\s*none|visibility\s*:\s*hidden)\b", css
+        )
+
+    def assert_full_report(page, tab):
+        assert_navigation(page)
+        assert '<header class="ant-page-header">' in page.text and "data-weekly-shot" not in page.text
+        other_tab = "months" if tab == "quarter" else "quarter"
+        assert f'id="{panels[tab]}"' in page.text and f'id="{panels[other_tab]}"' not in page.text
+        assert 'id="shot-kpi"' in page.text
+        assert ('class="ant-card history-card"' in page.text) is not demo
+        assert ("<summary>填写原因</summary>" in page.text) is not demo
+        assert ("示例数据，非实际经营数据" in page.text) is demo
+        assert ("导入 Excel</a>" in page.text) is not demo
+        if not demo:
+            assert f'name="tab" value="{tab}"' in page.text
+            assert "（本周）" in page.text
+
+    page = client.get(path, params={"week": week})
+    assert_full_report(page, "months")
+    tabs = re.search(r"data-operation-tabs>(.*?)</div>", page.text, re.S)[1]
+    tab_links = re.findall(r'href="([^"]+)"', tabs)
+    for tab, href in zip(("months", "quarter"), tab_links, strict=True):
+        href = unescape(href)
+        assert href.startswith("?")
+        url = urlsplit(urljoin(str(page.url), href))
+        assert url.path == path and parse_qs(url.query) == {"week": [week], "tab": [tab]}
+        assert_full_report(client.get(url.geturl()), tab)
+
+    for view in (*panels, "year"):
+        shot = "quarter" if view == "year" else view
+        captured = client.get(path, params={"week": week, "view": view})
+        assert_navigation(captured)
+        assert f'data-weekly-shot="{shot}"' in captured.text
+        for panel in panels.values():
+            assert (f'id="{panel}"' in captured.text) is (panel == panels[shot])
+        for hidden in ("data-operation-tabs", 'class="ant-card history-card"', "<summary>填写原因</summary>",
+                       '<details class="weekly-audit">'):
+            assert hidden not in captured.text
+        back = unescape(re.search(r'href="([^"]+)">返回完整周报</a>', captured.text)[1])
+        assert back.startswith("?")
+        url = urlsplit(urljoin(str(captured.url), back))
+        tab = "quarter" if shot == "quarter" else "months"
+        assert url.path == path and parse_qs(url.query) == {"week": [week], "tab": [tab]}
+        assert_full_report(client.get(url.geturl()), tab)
+
+    assert_full_report(client.get(path, params={"view": "invalid", "tab": "invalid"}), "months")
+
+
+def test_weekly_viewer_under_asgi_prefix(conn, tmp_path):
+    from reportdb.webapp import create_app
+
+    service.create_user(conn, "weekly-viewer", "weekly-password-1", role="viewer")
+    client = TestClient(create_app(tmp_path / "t.sqlite3"))
+    _login(client, "weekly-viewer", "weekly-password-1")
+    # 线上网关会剥掉 /report 前缀再转发，所以这里直接请求后端路径。
+    page = client.get("/reports/weekly")
+    assert page.status_code == 200 and 'href="/reports/weekly" class="cur"' in page.text
+    assert client.get("/reports/weekly/import").status_code == 403
 
 
 def _captured(job, blob, **overrides):
