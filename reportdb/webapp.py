@@ -261,7 +261,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                            "AND region_mode=?", (date, slug, mode)).fetchone()
         if row:
             try:
-                return Sheet.from_dict(json.loads(row["payload"])), row["computed_at"], mode
+                sheet = Sheet.from_dict(json.loads(row["payload"]))
+                return calc.normalize_legacy_direct_task(sheet), row["computed_at"], mode
             except KeyError:  # 旧版本落库的结果缺字段：现算
                 pass
         sheets = calc.compute(conn, date, mode)  # 该口径尚未落库：现算（毫秒级）
@@ -384,7 +385,9 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     cls = ""
                     if isinstance(v, (int, float)) and not isinstance(v, bool):
                         cls = "num"
-                    cells.append({"t": fmt_value(v, fm), "v": v if cls else (v or ""), "cls": cls})
+                    text = ("不可比" if sheet.slug == "direct-stores" and b.key == "task"
+                            and j == 3 and row[1] == 0 else fmt_value(v, fm))
+                    cells.append({"t": text, "v": v if cls else (v or ""), "cls": cls})
                 return cells
 
             out.append({
