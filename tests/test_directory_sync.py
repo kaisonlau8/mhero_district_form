@@ -108,3 +108,24 @@ def test_manager_slot1_numbered_wins_and_dup_merges_phone():
         "门店售后业务负责人3": None,
     }
     assert ds._manager_slots(fields) == [{"name": "新经理", "phone": "13800000000", "open_id": "ou_new"}]
+
+
+def test_sync_maps_huazhong_aliases_and_dedupes_regions(tmp_path, monkeypatch):
+    records = [
+        {"店代码": "H1", "店名称": "一店", "区域": "华中1区"},
+        {"店代码": "H2", "店名称": "二店", "区域": "华中2"},
+        {"店代码": "H3", "店名称": "三店", "区域": "华中一"},
+        {"店代码": "H4", "店名称": "四店", "区域": "华中二区"},
+        {"店代码": "H5", "店名称": "五店", "区域": "华中战区"},
+        {"店代码": "H6", "店名称": "六店", "区域": "华中"},
+        {"店代码": "H7", "店名称": "七店", "区域": "西北区"},
+    ]
+    _sync(tmp_path, monkeypatch, records)
+    data = json.loads((tmp_path / "store_directory.json").read_text(encoding="utf-8"))
+    by_code = {s["code"]: s for s in data["stores"]}
+    for code in ("H1", "H2", "H3", "H4"):
+        assert by_code[code]["region"] == "华中区"
+    assert by_code["H5"]["region"] == "华中战区"
+    assert by_code["H6"]["region"] == "华中"
+    assert by_code["H7"]["region"] == "西北区"
+    assert data["regions"] == ["华中", "华中区", "华中战区", "西北区"]

@@ -16,7 +16,7 @@ def test_migrate_idempotent_and_seed(tmp_path):
     v = migrate(c)
     assert v == migrate(c) == schema_version(c) >= 1
     assert c.execute("SELECT COUNT(*) FROM stores").fetchone()[0] == 113
-    assert [r[0] for r in c.execute("SELECT name FROM regions ORDER BY sort_order")] == ["华北", "华中1", "华南", "西南", "华东", "西北", "华中2"]
+    assert [r[0] for r in c.execute("SELECT name FROM regions ORDER BY sort_order")] == ["华北", "华中", "华南", "西南", "华东", "西北"]
     assert c.execute("SELECT COUNT(*) FROM stores WHERE direct_order IS NOT NULL").fetchone()[0] == 4
     assert c.execute("SELECT COUNT(*) FROM spare_parts WHERE counted=1").fetchone()[0] == 32
 
@@ -107,7 +107,12 @@ def test_dms_region_rules(conn):
     from reportdb.stores import norm_region
     from test_reportdb_calc import D1, row
 
-    assert norm_region("华中1区") == norm_region("华中 1") == "华中1" and norm_region("华北区") == "华北" and norm_region(" ") is None
+    for alias in ("华中1区", "华中2区", "华中一区", "华中二区", "华中1", "华中2", "华中一", "华中二"):
+        assert norm_region(alias) == "华中"
+    assert norm_region("华中 1区") == norm_region(" 华中二区 ") == "华中"
+    assert norm_region("华中区") == "华中" and norm_region("华北区") == "华北"
+    assert norm_region("华中战区") == "华中战" and norm_region("华中") == "华中"
+    assert norm_region(" ") is None
     data, origin = make_data(conn)
     code = conn.execute("SELECT code FROM stores WHERE name=?", (D1,)).fetchone()[0]
     data["first-service"] = [r[:] for r in data["first-service"]] + [
@@ -138,7 +143,7 @@ def test_region_lookup_dms_only(conn):
     conn.execute("UPDATE stores SET region='华南', bitable_region='华南' WHERE code=?", (code,))
     conn.commit()
     lookup = region_lookup_factory(conn)
-    assert lookup(code, D1, "华中1区") == ("华中1", 1)
+    assert lookup(code, D1, "华中1区") == ("华中", 1)
     assert lookup(code, D1, "  ") == (NO_REGION, 1)
     assert lookup(code, D1, "海外区") == ("海外", 1)          # 不在 regions 表也按 DMS 原值，不回退多维表格
     assert lookup("NOPE", D1, "华东区") == ("华东", 1)        # 编码找不到时按门店名称

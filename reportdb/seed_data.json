@@ -2,12 +2,11 @@
  "source": "app/assets/report_template.xlsx",
  "regions": [
   "华北",
-  "华中1",
+  "华中",
   "华南",
   "西南",
   "华东",
-  "西北",
-  "华中2"
+  "西北"
  ],
  "direct_stores": [
   "猛士汽车南宁江南用户中心",
@@ -292,7 +291,7 @@
    "seq": 2,
    "code": "MSCHUB002",
    "name": "猛士汽车武汉光谷用户中心",
-   "region": "华中1"
+   "region": "华中"
   },
   {
    "seq": 3,
@@ -340,7 +339,7 @@
    "seq": 10,
    "code": "MSDHEN006",
    "name": "猛士郑州交付服务中心-北汽贸店",
-   "region": "华中1"
+   "region": "华中"
   },
   {
    "seq": 11,
@@ -388,7 +387,7 @@
    "seq": 18,
    "code": "MSCHUN001",
    "name": "猛士汽车长沙中南用户中心",
-   "region": "华中1"
+   "region": "华中"
   },
   {
    "seq": 19,
@@ -478,13 +477,13 @@
    "seq": 33,
    "code": "MSCHUB008",
    "name": "猛士汽车十堰张湾零售中心",
-   "region": "华中1"
+   "region": "华中"
   },
   {
    "seq": 34,
    "code": "MSSHEN007",
    "name": "猛士汽车郑州经开用户中心",
-   "region": "华中1"
+   "region": "华中"
   },
   {
    "seq": 35,
@@ -532,13 +531,13 @@
    "seq": 42,
    "code": "MSCHUN006",
    "name": "猛士汽车怀化鹤城零售中心",
-   "region": "华中2"
+   "region": "华中"
   },
   {
    "seq": 43,
    "code": "MSCAHS002",
    "name": "猛士汽车安庆宜秀零售中心",
-   "region": "华中2"
+   "region": "华中"
   },
   {
    "seq": 44,
@@ -556,19 +555,19 @@
    "seq": 46,
    "code": "MSCHEN002",
    "name": "猛士汽车新乡零售中心",
-   "region": "华中1"
+   "region": "华中"
   },
   {
    "seq": 47,
    "code": "MSDAHS006",
    "name": "猛士阜阳颍州交付服务中心",
-   "region": "华中2"
+   "region": "华中"
   },
   {
    "seq": 48,
    "code": "MSDAHS007",
    "name": "猛士合肥庐阳交付服务中心",
-   "region": "华中2"
+   "region": "华中"
   },
   {
    "seq": 49,
@@ -580,7 +579,7 @@
    "seq": 50,
    "code": "MSDHEN007",
    "name": "猛士洛阳威佳国润交付服务中心",
-   "region": "华中1"
+   "region": "华中"
   },
   {
    "seq": 51,
@@ -616,7 +615,7 @@
    "seq": 56,
    "code": "MSDANS004",
    "name": "猛士六安金安交付服务中心",
-   "region": "华中2"
+   "region": "华中"
   },
   {
    "seq": 57,
@@ -658,7 +657,7 @@
    "seq": 63,
    "code": "MSCJXS001",
    "name": "猛士汽车上饶月亮湾零售中心",
-   "region": "华中2"
+   "region": "华中"
   },
   {
    "seq": 64,
@@ -736,7 +735,7 @@
    "seq": 76,
    "code": "MSDHUB016",
    "name": "猛士宜昌伍家岗交付服务中心",
-   "region": "华中1"
+   "region": "华中"
   },
   {
    "seq": 77,
@@ -754,7 +753,7 @@
    "seq": 79,
    "code": "MSCHUB009",
    "name": "猛士汽车襄阳襄州零售中心",
-   "region": "华中1"
+   "region": "华中"
   },
   {
    "seq": 80,
@@ -784,7 +783,7 @@
    "seq": 84,
    "code": "MSCHEN035",
    "name": "猛士汽车郑州郑东用户中心",
-   "region": "华中1"
+   "region": "华中"
   },
   {
    "seq": 85,
@@ -898,19 +897,19 @@
    "seq": 103,
    "code": "MSCHUB023",
    "name": "猛士汽车001武汉旗舰店",
-   "region": "华中1"
+   "region": "华中"
   },
   {
    "seq": 104,
    "code": "MSPHUB021",
    "name": "猛士汽车武汉龙阳大道用户中心",
-   "region": "华中1"
+   "region": "华中"
   },
   {
    "seq": 105,
    "code": "MSCJXS005",
    "name": "猛士汽车南昌恒望用户中心",
-   "region": "华中2"
+   "region": "华中"
   },
   {
    "seq": 106,
@@ -922,13 +921,13 @@
    "seq": 107,
    "code": "MSSHUN016",
    "name": "猛士汽车长沙麓谷用户中心",
-   "region": "华中1"
+   "region": "华中"
   },
   {
    "seq": 108,
    "code": "MSSAHS001",
    "name": "猛士汽车合肥包河汽车城用户中心",
-   "region": "华中2"
+   "region": "华中"
   },
   {
    "seq": 109,

@@ -369,6 +369,78 @@ def test_region_gap_is_kept(conn):
     assert "未注明" in dumped
 
 
+def _insert_operation(conn, *, week, scope, role, orders, vehicles, output="100.00", period_start="2026-10-01", period_end="2026-12-18"):
+    summary = {
+        "grain": "region", "scope": scope,
+        "summary": {
+            "orders": str(orders), "vehicles": str(vehicles), "output": output,
+            "labor": output, "parts": "0.00", "other": "0.00",
+        },
+        "detail_rows": 1, "business_types": [], "detail_sums": {},
+        "sheet_name": "测试", "metric_source": "test", "field_sources": {},
+    }
+    conn.execute(
+        """INSERT INTO weekly_imports(
+               kind, week_start, scope, compare_role, period_start, period_end, quarter_start, year, quarter,
+               stat_type, report_type, exported_at, source_filename, sha256, sheet_name, revision,
+               status, created_at, created_by, quality_json, summary_json, payload)
+           VALUES ('operation',?,?,?,?,?, '', NULL, NULL, '', '', '2026-12-18 09:00:00 +08:00', ?, ?, '测试', 1,
+                   'active', '2026-12-18 09:00:00', 'test', '[]', ?, X'00')""",
+        (week, scope, role, period_start, period_end, f"{scope}.xlsx", f"sha-{week}-{scope}-{role}",
+         json.dumps(summary, ensure_ascii=False)),
+    )
+    conn.commit()
+
+
+def test_historical_week_shows_huazhong1_and_huazhong2_without_summing(conn):
+    from reportdb.weekly_report import build_weekly_page
+
+    week = "2026-12-14"
+    _insert_operation(conn, week=week, scope="华中1", role="quarter", orders=11, vehicles=7)
+    _insert_operation(conn, week=week, scope="华中2", role="quarter", orders=22, vehicles=8)
+    page = build_weekly_page(conn, week, today=date(2026, 12, 18))
+    rows = page["operation"]["quarter"]["rows"]
+    names = [row["region"] for row in rows]
+    assert "华中" not in names
+    assert names.index("华中1") == names.index("华北") + 1
+    assert names[-1] == "华中2"
+    by = {row["region"]: row for row in rows}
+    assert by["华中1"]["orders"]["current"] == "11" and by["华中1"]["vehicles"]["current"] == "7"
+    assert by["华中2"]["orders"]["current"] == "22" and by["华中2"]["vehicles"]["current"] == "8"
+    assert by["华中1"]["orders"]["current"] != "33" and by["华中1"]["vehicles"]["current"] != "15"
+    # 月份表与评论 key 也沿用历史口径
+    month_rows = page["operation"]["months"]["rows"]
+    month_by = {row["region"]: row for row in month_rows}
+    assert "华中1" in month_by and "华中2" in month_by and "华中" not in month_by
+    assert "华中1" in page["commentary"] and "华中2" in page["commentary"]
+    # 不改写库里的历史 scope
+    assert sorted(r[0] for r in conn.execute("SELECT scope FROM weekly_imports WHERE week_start=?", (week,))) == ["华中1", "华中2"]
+
+
+def test_new_or_empty_week_shows_merged_huazhong(conn):
+    from reportdb.weekly_report import build_weekly_page
+
+    empty = build_weekly_page(conn, "2026-12-14", today=date(2026, 12, 18))
+    empty_names = [row["region"] for row in empty["operation"]["quarter"]["rows"]]
+    assert "华中" in empty_names and "华中1" not in empty_names and "华中2" not in empty_names
+
+    week = "2026-12-21"
+    _insert_operation(conn, week=week, scope="华中", role="quarter", orders=33, vehicles=15,
+                      period_start="2026-10-01", period_end="2026-12-23")
+    merged = build_weekly_page(conn, week, today=date(2026, 12, 23))
+    names = [row["region"] for row in merged["operation"]["quarter"]["rows"]]
+    assert "华中" in names and "华中1" not in names and "华中2" not in names
+    by = {row["region"]: row for row in merged["operation"]["quarter"]["rows"]}
+    assert by["华中"]["orders"]["current"] == "33" and by["华中"]["vehicles"]["current"] == "15"
+
+    # 同一周即使还残留旧 scope，只要已有华中导入，也只显示合并口径
+    _insert_operation(conn, week=week, scope="华中1", role="quarter", orders=11, vehicles=7,
+                      period_start="2026-10-01", period_end="2026-12-23")
+    both = build_weekly_page(conn, week, today=date(2026, 12, 23))
+    both_names = [row["region"] for row in both["operation"]["quarter"]["rows"]]
+    assert "华中" in both_names and "华中1" not in both_names and "华中2" not in both_names
+
+
 def test_blank_role_week_row_is_not_quarter_data(conn):
     from reportdb.weekly_report import build_weekly_page
 

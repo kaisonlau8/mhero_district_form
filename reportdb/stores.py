@@ -29,11 +29,23 @@ def _sup_name(v: Any) -> str | None:
     return v or None
 
 
+_HUAZHONG_ALIASES = frozenset({
+    "华中1区", "华中2区", "华中一区", "华中二区",
+    "华中1", "华中2", "华中一", "华中二",
+})
+
+
 def norm_region(v: Any) -> str | None:
-    """区域名归一：去空白和结尾的「区」。华中1区 / 华中 1 → 华中1；华北区 → 华北。"""
+    """区域名归一：去空白、结尾一个「区」；华中1区/华中2区等旧别名统一归为「华中」。"""
     t = re.sub(r"\s+", "", str(v)) if v else ""
+    if not t:
+        return None
+    if t in _HUAZHONG_ALIASES:
+        return "华中"
     if t.endswith("区") and len(t) > 1:
         t = t[:-1]
+    if t in _HUAZHONG_ALIASES:
+        return "华中"
     return t or None
 
 

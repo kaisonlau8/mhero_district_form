@@ -71,13 +71,23 @@ METRICS: tuple[MetricSpec, ...] = (
 )
 
 
+_HUAZHONG_ALIASES = frozenset({
+    "华中1区", "华中2区", "华中一区", "华中二区",
+    "华中1", "华中2", "华中一", "华中二",
+})
+
+
 def norm_region(value: str) -> str:
-    """DMS 区域：去空白；结尾「区」去掉（华东区→华东）。空字符串是「无区域」，不查门店表。"""
+    """DMS 区域：去空白；华中1区/华中2区等旧别名统一归为「华中」；再去掉结尾一个「区」。空字符串是「无区域」。"""
     text = re.sub(r"\s+", "", value or "")
     if not text:
         return "无区域"
+    if text in _HUAZHONG_ALIASES:
+        return "华中"
     if text.endswith("区") and len(text) > 1:
-        return text[:-1]
+        text = text[:-1]
+    if text in _HUAZHONG_ALIASES:
+        return "华中"
     return text
 
 

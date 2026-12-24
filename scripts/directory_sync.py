@@ -50,6 +50,20 @@ def _field_text(value: Any) -> str:
     return str(value).strip()
 
 
+_HUAZHONG_ALIASES = frozenset({
+    "华中1区", "华中2区", "华中一区", "华中二区",
+    "华中1", "华中2", "华中一", "华中二",
+})
+
+
+def normalize_region(value: Any) -> str:
+    """目录区域：去空白后精确匹配合并别名，统一写成「华中区」；其它区域原样保留。"""
+    raw = _field_text(value)
+    if re.sub(r"\s+", "", raw) in _HUAZHONG_ALIASES:
+        return "华中区"
+    return raw
+
+
 def _normalize_phone(value: Any) -> str:
     phone = _field_text(value).replace("+86-", "").replace("+86", "").replace(" ", "").replace("-", "")
     if phone.endswith(".0") and phone[:-2].isdigit():
@@ -190,7 +204,7 @@ def sync_directory() -> dict:
             {
                 "code": code,
                 "name": name,
-                "region": _field_text(fields.get("区域")),
+                "region": normalize_region(fields.get("区域")),
                 "province": _field_text(fields.get("门店省")),
                 "city": _field_text(fields.get("门店市")),
                 "district": _field_text(fields.get("门店区")),

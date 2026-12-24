@@ -246,23 +246,83 @@ def save_commentary(conn, week_start: str, region: str, body: str, actor: str) -
     service.audit(conn, actor or "", "weekly.commentary", f"{week} {region} {text}")
 
 
+_HUAZHONG_LEGACY_SCOPES = {
+    "华中1": "华中1", "华中一": "华中1",
+    "华中2": "华中2", "华中二": "华中2",
+}
+
+
+def _compact_region_scope(value) -> str:
+    text = re.sub(r"\s+", "", str(value or ""))
+    if text.endswith("区") and len(text) > 1:
+        text = text[:-1]
+    return text
+
+
+def _legacy_huazhong_scope(scope) -> str:
+    return _HUAZHONG_LEGACY_SCOPES.get(_compact_region_scope(scope), "")
+
+
+def _uses_legacy_huazhong(active, week: str) -> bool:
+    """该周有旧口径华中1/华中2的 active 经营导入，且没有已合并的华中导入。"""
+    has_legacy = has_merged = False
+    for kind, start, scope, _role in active:
+        if kind != "operation" or start != week:
+            continue
+        if _legacy_huazhong_scope(scope):
+            has_legacy = True
+        elif _compact_region_scope(scope) == "华中":
+            has_merged = True
+    return has_legacy and not has_merged
+
+
+def _legacy_huazhong_known(known: list[str]) -> list[str]:
+    """现区域表里的「华中」在原位置换成「华中1」，末尾补「华中2」。"""
+    out = list(known)
+    if "华中" in out:
+        idx = out.index("华中")
+        out[idx:idx + 1] = ["华中1"]
+    elif "华中1" not in out:
+        out.append("华中1")
+    if "华中2" not in out:
+        out.append("华中2")
+    return out
+
+
 def build_weekly_page(conn, week: str | None = None, *, today: date | None = None) -> dict:
     today = today or date.today()
     current_week = today - timedelta(days=today.weekday())
     week_start = _monday(week) if week else current_week
     week_end = week_start + timedelta(days=6)
-    capture_own_indicators(conn, week_start.isoformat())
+    week_iso = week_start.isoformat()
+    capture_own_indicators(conn, week_iso)
     known = [row[0] for row in conn.execute("SELECT name FROM regions ORDER BY sort_order")]
     active = {}
     for row in conn.execute("SELECT * FROM weekly_imports WHERE status='active'"):
         role = row["compare_role"] if "compare_role" in row.keys() else ""
         active[(row["kind"], row["week_start"], row["scope"], role or "")] = row
+    if _uses_legacy_huazhong(active, week_iso):
+        # 不修改 DB；仅在本次页面模型里按历史旧区域名显示/匹配。
+        for (kind, start, scope, role), row in list(active.items()):
+            if kind == "operation" and start == week_iso:
+                canonical = _legacy_huazhong_scope(scope)
+                if canonical and canonical != scope:
+                    active.setdefault((kind, start, canonical, role), row)
+        known = _legacy_huazhong_known(known)
+    else:
+        # 兼容直接用带「区」写法（如 华中区）写入的合并周 scope。
+        for (kind, start, scope, role), row in list(active.items()):
+            if (kind == "operation" and start == week_iso and scope != "华中"
+                    and _compact_region_scope(scope) == "华中"):
+                active.setdefault((kind, start, "华中", role), row)
     notes = {name: "" for name in ["全国", *known, "无区域"]}
-    for row in conn.execute("SELECT region, body FROM weekly_commentary WHERE week_start=? AND metric=''", (week_start.isoformat(),)):
+    for row in conn.execute("SELECT region, body FROM weekly_commentary WHERE week_start=? AND metric=''", (week_iso,)):
         notes[row["region"]] = row["body"] or ""
     extra = []
     for kind, start, scope, _role in active:
-        if kind == "operation" and start == week_start.isoformat() and scope not in known and scope != "全国":
+        if kind == "operation" and start == week_iso and scope not in known and scope != "全国":
+            if _legacy_huazhong_scope(scope):
+                continue
             extra.append(scope)
     scopes = ["全国", *known, *sorted(set(extra))]
     operation = _operation_section(active, week_start.isoformat(), scopes, known)
