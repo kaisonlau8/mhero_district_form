@@ -83,7 +83,7 @@ def _engine_reportdb() -> bool:
     return os.getenv("MHERO_REPORT_ENGINE", "excel").strip().lower() == "reportdb"
 
 
-_TEMPLATE_RETIRED = ({"error": "Excel 模板管理已下线：报表由系统（reportdb）统一计算并导出，见 /reports/daily"}, 410)
+_TEMPLATE_RETIRED = ({"error": "Excel 模板管理已下线：报表由系统统一计算并导出，请前往「日报导出」页面查看"}, 410)
 # --- /engine ---
 
 
@@ -302,7 +302,7 @@ def index():
         "dashboard.html",
         session_home=str(get_session_home(PLUGIN_ROOT)),
         browser_ok=ok,
-        browser_label=("在线" if ok else "离线") + (f" :{state.get('port')}" if ok else ""),
+        browser_label=("在线" if ok else "离线"),
         year=int(settings["year"]),
         quarter=int(settings["quarter"]),
         notify_feishu=bool(settings.get("notify_feishu", True)),
@@ -369,7 +369,7 @@ def api_template_upload():
         return jsonify(_TEMPLATE_RETIRED[0]), _TEMPLATE_RETIRED[1]
     with _pipeline_lock:
         if _pipeline_state["running"]:
-            return jsonify({"error": "流水线运行中，请稍后再上传模板"}), 409
+            return jsonify({"error": "数据同步任务运行中，请稍后再上传模板"}), 409
 
     upload = request.files.get("template")
     if upload is None or not upload.filename:
@@ -402,7 +402,7 @@ def api_template_upload():
         encoding="utf-8",
     )
     return jsonify({
-        "message": f"已更新默认模板（来自 {upload.filename}）",
+        "message": f"已更新标准模板（{original_name}）",
         "template": _template_info(),
         "backup": backup,
     })

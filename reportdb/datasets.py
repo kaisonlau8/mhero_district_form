@@ -47,8 +47,7 @@ DATASETS: tuple[Dataset, ...] = (
         store_name_col="store_name",
         search_cols=("store_name", "store_code", "part_no", "part_name"),
         has_region=False,
-        notes="按表头读取 21 列或 22 列（含门店编码）导出；实际可用写成数字，非数字保留原文。"
-              "备库率在有门店编码时按编码匹配门店表（简称变了也算），编码为空才按门店简称。",
+        notes="备库率优先按门店编码匹配在网门店名单，编码为空时按门店简称匹配。",
     ),
     Dataset(
         key="task",
@@ -83,7 +82,7 @@ DATASETS: tuple[Dataset, ...] = (
         ),
         store_code_col="store_code", store_name_col="store_name",
         search_cols=("store_name", "store_code", "vin"), mask_vin=("vin",),
-        notes="「是否首保」按 processor.py 规则重写：实际首保日期有值=是，否则=否。",
+        notes="「是否首保」按实际首保日期判定：有值记为「是」，否则记为「否」。",
     ),
     Dataset(
         key="second-service",
@@ -131,7 +130,7 @@ DATASETS: tuple[Dataset, ...] = (
         ),
         store_code_col="store_code", store_name_col="store_name",
         search_cols=("store_name", "store_code", "vin", "renew_store_name"), mask_vin=("vin",),
-        notes="去年同期交付未新保车辆在 E/F 之间补空列后并入（origin=backlog），其门店列为交付门店。",
+        notes="去年同期交付未新保车辆一并纳入续保明细，其门店列为交付门店。",
     ),
 )
 

@@ -472,6 +472,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         quality = quality_report(conn, ctx["date"])
         return _TPL.TemplateResponse(request, "index.html", {**ctx, "region": region, "regions": regions(conn), "kpis": kpis, "spare_threshold": float(get_meta(conn, "spare_threshold", "0.8") or 0.8), "home": home, "indicator_cn": ex_mod.INDICATORS, "computed_at": computed_at,
                                                              "quality": quality, "authorized": user.full_detail,
+                                                             "rule_ds_titles": {d.key: d.title for d in DATASETS},
+                                                             "rule_col_labels": {d.key: dict(d.columns) for d in DATASETS},
                                                              "counts": json.loads(ctx["snap"]["row_counts"] or "{}")})
 
     @app.get("/tables/{slug}", response_class=HTMLResponse)
@@ -889,7 +891,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             return _back("/admin/users", err="当前不是单点登录模式，无需同步")
         br = account_bridge()
         if br is None:
-            return _back("/admin/users", err="账号服务未配置，无法从 SSO 同步")
+            return _back("/admin/users", err="账号服务未配置，无法同步统一账号")
         try:
             snap = br.snapshot()
         except Exception as exc:  # noqa: BLE001
@@ -897,8 +899,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         try:
             st = sso_sync.sync_users(conn, snap, backend, actor=user.username)
         except Exception as exc:  # noqa: BLE001
-            return _back("/admin/users", err=f"从 SSO 同步失败：{str(exc)[:120]}")
-        msg = (f"已从 SSO 同步：统一登录账号 {st['casdoor']} 个，可进入本系统 {st['eligible']} 个；"
+            return _back("/admin/users", err=f"同步统一账号失败：{str(exc)[:120]}")
+        msg = (f"已同步统一账号：共 {st['casdoor']} 个，可进入本系统 {st['eligible']} 个；"
                f"新增 {len(st['created'])} 个{('（' + '、'.join(st['created']) + '）') if st['created'] else ''}，"
                f"更新 {len(st['updated'])} 个，停用 {len(st['disabled'])} 个")
         if st["case_conflicts"]:
@@ -955,7 +957,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                           full_detail: str = Form(""), supervisor_name: str = Form(""), csrf: str = Form(""), conn=Depends(get_conn), user=Depends(account_admin_required)):
         check_csrf(user, csrf)
         if not backend.manages_users:
-            raise HTTPException(400, "当前为单点登录，用户在 IdP 中管理")
+            raise HTTPException(400, "当前为单点登录，请在统一账号管理页面维护用户")
         try:
             service.create_user(conn, username, password, role=role, full_detail=bool(full_detail), created_by=user.username,
                                 supervisor_name=supervisor_name.strip(), display_name=supervisor_name.strip())
@@ -1715,7 +1717,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 )
             else:
                 raise weekly_mod.WeeklyImportError(
-                    "服务考核指标不从 DMS 主表导入。收款工单数、总产值、车辆数只导入服务经营报表；指标用 reportdb 总表自算结果。"
+                    "服务考核指标不从 DMS 主表导入。收款工单数、总产值、车辆数请导入服务经营报表，服务考核指标由系统总表自动计算。"
                 )
         except (weekly_mod.WeeklyImportError, weekly_mod.SnapshotConflict, WeeklyParseError) as exc:
             return page(request, "weekly_import.html", conn, user, week=week, tab=tab, err=str(exc))

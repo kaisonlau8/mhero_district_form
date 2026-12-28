@@ -157,10 +157,10 @@ def _save_operation(conn, blob, parsed, *, role, week, start, end, scope, filena
 
 
 INDICATOR_PERIOD_NOTE = (
-    "服务考核指标来自 reportdb 总表，接口是 calc.compute，结果表是 report_results（table_key=summary）。"
-    "首保、二保、新保、续保用的是每日流水线已经入库的明细；招揽和常备件用的是同一快照里的任务和库存。"
-    "现有公式按这一整份快照汇总，没有再按季度起日至截止日截开，所以这不是另一套季度累计，也不是 DMS 服务管理主表。"
-    "收款工单数、总产值、车辆数不在这里，它们只来自服务经营报表收款导出的汇总行。"
+    "服务考核指标来自系统总表汇总结果。"
+    "首保、二保、新保、续保使用每日同步入库的明细，招揽和常备件使用同一快照日的任务与库存数据。"
+    "各项指标按该日完整快照统一计算，不是另一套季度累计，也不是 DMS 服务管理主表。"
+    "收款工单数、总产值与车辆数仅来自服务经营报表收款导出的汇总行。"
 )
 
 
@@ -686,7 +686,7 @@ def _indicators_section(row) -> dict:
             "snapshot_date": "",
             "ingested_at": "",
             "computed_at": "",
-            "period_note": "待计算。本周还没有 reportdb 总表结果，不用 DMS 服务管理主表填上。",
+            "period_note": "待计算。本周尚未生成系统总表结果。",
             "threshold": None,
             "metrics": [],
         }

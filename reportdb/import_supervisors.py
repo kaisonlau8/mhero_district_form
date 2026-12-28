@@ -3,7 +3,7 @@
   python -m reportdb.import_supervisors --directory data/store_directory.json --db data/reportdb/reportdb.db            # 默认 dry-run，只列清单
   MHERO_BULK_PASSWORD=*** python -m reportdb.import_supervisors ... --apply --cred-file ~/m-hero-run/accounts-admin.cred --api-base http://127.0.0.1:8000
 
-规则：用户名=手机号（11 位大陆手机号），显示名=督导姓名，角色 mhero-supervisor + mhero-app-report（其它系统权限以后另行授予）；
+规则：用户名=手机号（11 位大陆手机号），显示名=督导姓名，角色 mhero-supervisor + mhero-app-report / mhero-app-contacts / mhero-app-groups（其它系统权限以后另行授予）；
 初始密码只从环境变量读取（不进命令行、日志、文档），Casdoor 里标记「首次登录必须改密」；同时在报表库建 users 行并把其门店写入 user_stores。
 幂等：已存在的 Casdoor 账号不改密码、不改角色；user_stores 只增不删；报表库里已存在的用户不改角色。
 dry-run 的输出里手机号一律打码（138****4381）。"""
@@ -18,6 +18,7 @@ from collections import defaultdict
 from pathlib import Path
 
 PHONE_RE = re.compile(r"1[3-9]\d{9}")
+DEFAULT_SUPERVISOR_APPS: tuple[str, ...] = ("report", "contacts", "groups")
 
 
 def norm_phone(v) -> str:
@@ -139,7 +140,7 @@ def main(argv=None) -> int:
     from .db import connect, migrate
     created = exist = 0
     for p in imp:
-        r = svc.create_bulk("import", p["phone"], p["name"], pw, "supervisor", ["report"])
+        r = svc.create_bulk("import", p["phone"], p["name"], pw, "supervisor", list(DEFAULT_SUPERVISOR_APPS))
         created += r == "created"; exist += r == "exists"
     conn = connect(a.db); migrate(conn)
     res = apply_reportdb(conn, imp)

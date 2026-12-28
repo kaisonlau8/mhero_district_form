@@ -3,7 +3,7 @@
 <header class="ant-page-header">
   <div class="ant-page-header-heading">
     <h1>修改密码</h1>
-    <div class="ant-page-header-sub">用户名：<b>{{ user.username }}</b> · 角色：{{ {'admin':'管理员','supervisor':'督导'}.get(user.role,'查看者') }} · 完整明细：{{ '是' if user.full_detail else '否（VIN/姓名脱敏）' }}</div>
+    <div class="ant-page-header-sub">用户名：<b>{{ user.username }}</b> · 角色：{{ {'admin':'管理员','readonly_admin':'只读管理员','supervisor':'督导'}.get(user.role,'查看者') }}</div>
   </div>
 </header>
 

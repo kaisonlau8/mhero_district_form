@@ -127,3 +127,38 @@ def test_exports(client):
     assert wb["直营店指标"]["D3"].number_format == "0.0%"
     one = load_workbook(io.BytesIO(client.get("/export/tables/spare-parts.xlsx").content))
     assert one.sheetnames == ["常备件备库率"] and one.active["F1"].value == 22806000
+
+
+def test_ui_copy_has_no_internal_jargon(client):
+    from pathlib import Path
+
+    for path in ("/data/task", "/data/first-service", "/data/renewal"):
+        html = client.get(path).text
+        for bad in ("已脱敏：VIN", "已授权完整视图", "客户级字段已脱敏", "processor.py", "origin=backlog"):
+            assert bad not in html, (path, bad)
+
+    users_html = client.get("/admin/users").text
+    for bad in ("（local）", "(local)", "（oidc）", "(oidc)", "local ·", "oidc ·", "脱敏明细", "未脱敏 VIN/姓名"):
+        assert bad not in users_html, bad
+    assert "查看完整客户信息" in users_html
+
+    account_html = client.get("/account/password").text
+    for bad in ("VIN/姓名脱敏", "完整明细："):
+        assert bad not in account_html, bad
+
+    home_html = client.get("/").text
+    assert "VIN / 姓名已脱敏" not in home_html and "/api/quality" not in home_html
+    daily_html = client.get("/reports/daily").text
+    assert "按权限脱敏" not in daily_html and "含明细 sheet" not in daily_html
+
+    root = Path(__file__).resolve().parent.parent
+    for rel in ("templates/dashboard.html", "templates/contacts.html", "templates/base.html",
+                "app/static/index.html", "app/static/app.js"):
+        txt = (root / rel).read_text(encoding="utf-8")
+        for bad in ("浏览器会话", "内置模板", "${t.path}", "爬虫", "爬取", "▼", "▾"):
+            assert bad not in txt, (rel, bad)
+    for p in (root / "reportdb" / "templates").glob("*.html"):
+        txt = p.read_text(encoding="utf-8")
+        for bad in ("已脱敏：VIN", "已授权完整视图", "客户级字段已脱敏", "（{{ backend_name }}）",
+                    "{{ u.auth_source }}", "▼", "▾"):
+            assert bad not in txt, (p.name, bad)

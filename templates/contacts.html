@@ -25,7 +25,7 @@
     <tr>
       <td>{{ item.name }}</td>
       <td>{{ item.phone }}</td>
-      <td>{% if item.resolved %}已解析{% else %}<span class="bad">未解析</span>{% endif %}</td>
+      <td>{% if item.resolved %}已匹配{% else %}<span class="bad">未匹配</span>{% endif %}</td>
       <td>
         <form method="post" action="/contacts/national/delete" onsubmit="return confirm('确认删除全国收件人：{{ item.name }}？');">
           <input type="hidden" name="name" value="{{ item.name }}">

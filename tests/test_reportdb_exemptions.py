@@ -301,7 +301,7 @@ def test_web_workflow(web):
     assert "修正结果 / 剔除审批" in adm.get("/").text
     # 详情与历史、导出
     d = adm.get(f"/admin/exemptions/{eid}").text
-    assert "approve" in d and "request" in d
+    assert "批准" in d and "提交申请" in d
     from openpyxl import load_workbook
     import io
     wb = load_workbook(io.BytesIO(adm.get("/admin/exemptions.xlsx").content))
@@ -569,7 +569,7 @@ def test_web_rejected_to_approved_updates_badges_and_reports(web):
     assert adm.get("/api/quality").json()["exclusions"]["first_service"]["by_vin"] == 1
     assert '<span class="ant-tag ant-tag-warning">已剔除</span>' in sup.get("/data/first-service").text
     detail = adm.get(f"/admin/exemptions/{eid}").text
-    assert "已批准" in detail and "rejected → approved" in detail and "核实后同意" in detail
+    assert "已批准" in detail and "已驳回 → 已批准" in detail and "核实后同意" in detail
     mine = sup.get("/exemptions/mine").text
     assert "已批准" in mine and "核实后同意" in mine
 

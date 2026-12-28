@@ -175,14 +175,16 @@ def test_import_dry_run_changes_nothing_and_apply_is_idempotent(tmp_path, monkey
     svc = acc.AccountService(f, audit_path=str(tmp_path / "a.log"))
     PW = "Init-Pass-77x"
     f_people = imp.importable(imp.plan_from_directory(stores))
+    assert "groups" in imp.DEFAULT_SUPERVISOR_APPS and "report" in imp.DEFAULT_SUPERVISOR_APPS
     for p in f_people:
-        svc.create_bulk("import", p["phone"], p["name"], PW, "supervisor", ["report"])
+        svc.create_bulk("import", p["phone"], p["name"], PW, "supervisor", list(imp.DEFAULT_SUPERVISOR_APPS))
     assert f.users["13800000002"]["needUpdatePassword"] is True and f.users["13800000002"]["displayName"] == "乙"
     assert "13800000002" in f.roles["mhero-supervisor"] and "13800000002" in f.roles["mhero-app-report"]
+    assert "13800000002" in f.roles["mhero-app-groups"] and "13800000002" in f.roles["mhero-app-contacts"]
     assert "13800000001" in f.roles["mhero-admin"] and "13800000001" not in f.roles.get("mhero-supervisor", set())   # untouched
     n_calls = len(f.calls)
     for p in f_people:
-        assert svc.create_bulk("import", p["phone"], p["name"], PW, "supervisor", ["report"]) == "exists"
+        assert svc.create_bulk("import", p["phone"], p["name"], PW, "supervisor", list(imp.DEFAULT_SUPERVISOR_APPS)) == "exists"
     assert len(f.calls) == n_calls                                       # idempotent: nothing written second time
     assert PW not in open(tmp_path / "a.log").read()
     c = connect(db)

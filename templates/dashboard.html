@@ -8,11 +8,11 @@
     <div class="num" id="browser-status" style="color:{{ 'var(--turquoise)' if browser_ok else 'var(--red)' }};">
       {{ '在线' if browser_ok else '离线' }}
     </div>
-    <div class="label">浏览器会话</div>
+    <div class="label">DMS 同步会话</div>
   </div>
   <div class="stat">
     <div class="num" id="pipeline-status">空闲</div>
-    <div class="label">流水线</div>
+    <div class="label">同步任务</div>
   </div>
   <div class="stat">
     <div class="num" id="notify-status" style="color:{{ 'var(--turquoise)' if notify_feishu else 'var(--gray)' }};">
@@ -35,7 +35,7 @@
   </p>
   <div class="ds-collapse" data-ds-title="登录事件">
   <table>
-    <thead><tr><th>时间</th><th>状态</th><th>来源</th><th>页面</th><th>依据</th></tr></thead>
+    <thead><tr><th>时间</th><th>状态</th><th>来源</th><th>页面</th><th>备注</th></tr></thead>
     <tbody id="session-monitor-events" data-ds-skeleton><tr><td colspan="5" class="muted">加载中…</td></tr></tbody>
   </table>
   </div>
@@ -66,22 +66,22 @@
   <div class="actions">
     <button class="btn btn-primary" id="btn-save" onclick="saveSettings()">保存配置</button>
     <button class="btn btn-success" id="btn-run" onclick="runPipeline(false)">同步并生成报表</button>
-    <button class="btn btn-outline" id="btn-skip" onclick="runPipeline(true)">仅用已下载文件生成</button>
+    <button class="btn btn-outline" id="btn-skip" onclick="runPipeline(true)">使用本地数据重新生成</button>
     <a class="btn btn-outline" href="/api/report/latest" download id="latestReportLink" {% if not latest_report %}style="display:none"{% endif %}><svg class="ai" aria-hidden="true"><use href="#i-download"/></svg>下载报表</a>
   </div>
-  <p id="task-detail" class="muted">浏览器：{{ browser_label }}</p>
-  {% if engine_reportdb %}<p class="muted">当前模式：<b>系统统一计算</b>，日报统一入库计算并推送飞书。</p>
+  <p id="task-detail" class="muted">同步会话：{{ browser_label }}</p>
+  {% if engine_reportdb %}<p class="muted">当前模式：<b>系统统一计算</b>，日报由系统统一汇总并推送飞书。</p>
   {% else %}<p class="muted">导出与飞书推送均为完整公式版。</p>{% endif %}
 </div>
 
 {% if not engine_reportdb %}<div class="card">
-  <h2>默认模板</h2>
+  <h2>标准模板</h2>
   <p class="muted" style="margin-bottom:12px;">如需更新日报模板，可在此上传新文件（原模板将自动备份）。</p>
   <div id="templateInfo" class="muted" data-ds-skeleton style="margin-bottom:12px;">加载中…</div>
   <div class="actions">
     <input id="templateFile" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
-    <button class="btn btn-primary" onclick="uploadTemplate()">上传并设为默认模板</button>
-    <a class="link" href="/api/template/download" id="downloadTemplate">下载当前默认模板</a>
+    <button class="btn btn-primary" onclick="uploadTemplate()">上传并设为标准模板</button>
+    <a class="link" href="/api/template/download" id="downloadTemplate">下载当前标准模板</a>
   </div>
 </div>{% endif %}
 
@@ -117,14 +117,14 @@ function renderTemplate(t) {
   const el = document.getElementById('templateInfo');
   const link = document.getElementById('downloadTemplate');
   if (!t || !t.exists) {
-    el.innerHTML = '<span class="bad">尚未找到默认模板，请先上传。</span>';
+    el.innerHTML = '<span class="bad">尚未找到标准模板，请先上传。</span>';
     link.style.display = 'none';
     return;
   }
+  const tplName = t.uploaded_as || (t.path ? t.path.split('/').pop() : '标准模板.xlsx');
   el.innerHTML =
-    `当前文件：<code>${t.path}</code><br>` +
-    `大小：${formatBytes(t.size)}　更新时间：${t.mtime}` +
-    (t.uploaded_as ? `　上传名：${t.uploaded_as}` : '');
+    `当前模板：<code>${tplName}</code><br>` +
+    `大小：${formatBytes(t.size)}　更新时间：${t.mtime}`;
   link.style.display = '';
 }
 
@@ -145,8 +145,11 @@ async function refresh() {
   document.getElementById('browser-status').textContent = browserOk ? '在线' : '离线';
   document.getElementById('browser-status').style.color = browserOk ? 'var(--turquoise)' : 'var(--red)';
 
+  const pLabels = { idle: '空闲', running: '运行中', ok: '已完成', error: '异常' };
+  const rawStatus = (d.pipeline && d.pipeline.status) || 'idle';
+  const statusText = running ? '运行中' : (pLabels[rawStatus] || (rawStatus.startsWith('exit_') ? '执行失败' : rawStatus));
   const pStatus = document.getElementById('pipeline-status');
-  pStatus.textContent = running ? '运行中' : (d.pipeline.status || '空闲');
+  pStatus.textContent = statusText;
   pStatus.style.color = running ? 'var(--orange)' : 'var(--turquoise)';
 
   const notifyOn = !!settings.notify_feishu;
@@ -166,11 +169,11 @@ async function refresh() {
   latestLink.style.display = latest ? '' : 'none';
 
   document.getElementById('status').innerHTML =
-    `浏览器：<span class="${browserOk ? 'ok' : 'bad'}">${browserOk ? '在线' : '离线'}</span>　` +
+    `同步会话：<span class="${browserOk ? 'ok' : 'bad'}">${browserOk ? '在线' : '离线'}</span>　` +
     `任务：<span class="${running ? 'bad' : 'ok'}">${running ? '运行中' : '空闲'}</span>　` +
-    `最近状态：${(d.pipeline && d.pipeline.status) || '-'}　` +
-    `飞书：${notifyOn ? '推送' : '不推送'}` +
-    (latest ? `　报表：<code>${latest.split('/').pop()}</code>` : '');
+    `最近状态：${statusText}　` +
+    `飞书推送：${notifyOn ? '开启' : '关闭'}` +
+    (latest ? `　最新报表：<code>${latest.split('/').pop()}</code>` : '');
 
   document.getElementById('log').textContent = (d.pipeline && d.pipeline.log) || d.latest_manifest || '';
   setRunning(running);
@@ -181,7 +184,8 @@ async function refresh() {
     const changedEl = document.getElementById('session-monitor-changed');
     const table = document.getElementById('session-monitor-events');
     if (!statusEl || !m) return;
-    const labels = {logged_in:'已登录', logged_out:'退出登录', missing:'无标签', offline:'浏览器离线', other:'其他'};
+    const labels = {logged_in:'已登录', logged_out:'退出登录', missing:'未打开页面', offline:'会话离线', other:'其他'};
+    const srcLabels = {'district-console':'控制台', keepalive:'定时巡检', 'dms-keepalive':'定时巡检'};
     const status = (m.current && m.current.status) || 'other';
     statusEl.textContent = labels[status] || status;
     statusEl.style.color = status === 'logged_out' ? 'var(--orange)' : (status === 'logged_in' ? 'var(--turquoise)' : 'var(--gray)');
@@ -191,8 +195,9 @@ async function refresh() {
       const events = (m.recent || []).slice().reverse();
       table.innerHTML = events.length ? events.map((e) => {
         const page = (e.title || e.url || '').slice(0, 48);
-        const marks = (e.markers || []).join(', ');
-        return `<tr><td>${e.at || ''}</td><td>${labels[e.status] || e.status}</td><td>${e.source || ''}</td><td title="${e.url || ''}">${page}</td><td>${marks}</td></tr>`;
+        const marks = (e.markers || []).map((x) => String(x).replace(/^(body|title|url|hint):/i, '')).join('、');
+        const src = srcLabels[e.source] || e.source || '';
+        return `<tr><td>${e.at || ''}</td><td>${labels[e.status] || e.status}</td><td>${src}</td><td title="${e.url || ''}">${page}</td><td>${marks}</td></tr>`;
       }).join('') : '<tr><td colspan="5" class="muted">尚无记录</td></tr>';
     }
   })(d.session_monitor || {});
@@ -238,7 +243,7 @@ async function uploadTemplate() {
     AntFeedback.notification.error({ title: '上传失败', description: d.error || '上传失败' });
     return;
   }
-  AntFeedback.message.success(d.message || '已更新默认模板');
+  AntFeedback.message.success(d.message || '已更新标准模板');
   input.value = '';
   refresh();
 }

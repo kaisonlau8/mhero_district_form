@@ -102,7 +102,7 @@ function renderStatus(options = {}) {
   if (state.template) {
     templateHint.textContent = `当前模板：${state.template.name}`;
   } else {
-    templateHint.textContent = "默认使用内置模板，也可以额外上传新的“区域各指标情况一览xxxx”。";
+    templateHint.textContent = "默认使用标准模板，也可以额外上传新的“区域各指标情况一览”模板文件。";
   }
 
   generateButton.disabled = !allRequiredReady() || state.generating;

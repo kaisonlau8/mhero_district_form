@@ -26,8 +26,8 @@ def _engine_reportdb() -> bool:
 
 _RETIRED_HTML = (
     "<!doctype html><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover'><title>已下线</title>"
-    "<p>Excel 自动回填工具已下线：区域各指标情况一览现在由系统（reportdb）统一计算并导出，"
-    "请使用 reportdb 网页的「日报导出」。</p>"
+    "<p>旧版汇总工具已下线：区域各指标情况一览现由系统统一计算并导出，"
+    "请前往「日报导出」页面下载。</p>"
 )
 
 
@@ -49,7 +49,7 @@ async def generate_report(
     template: UploadFile | None = File(default=None),
 ) -> Response:
     if _engine_reportdb():
-        raise HTTPException(status_code=410, detail="Excel 处理入口已下线：报表由系统（reportdb）统一计算并导出。")
+        raise HTTPException(status_code=410, detail="旧版汇总入口已下线：报表由系统统一计算并导出。")
     if not files and template is None:
         raise HTTPException(status_code=400, detail="请至少上传 7 份源报表。")
 
@@ -64,7 +64,7 @@ async def generate_report(
         template_content = await template.read()
     else:
         if not DEFAULT_TEMPLATE_PATH.exists():
-            raise HTTPException(status_code=500, detail="找不到内置模板文件。")
+            raise HTTPException(status_code=500, detail="找不到标准模板文件。")
         template_content = DEFAULT_TEMPLATE_PATH.read_bytes()
 
     try:

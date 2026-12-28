@@ -19,6 +19,7 @@ from .masking import mask_row
 from .tables import Sheet
 
 STYLE = Path(__file__).resolve().parent / "assets" / "daily_report_style.xlsx"
+FALLBACK_STYLE = Path(__file__).resolve().parent.parent / "app" / "assets" / "report_template.xlsx"
 RANKED_VIEW = {"summary", "direct-stores"}
 SUMMARY_NAMES = ["直营店指标", "区域指标排序", "直营店指标排序", "总表", "常备件备库率"]
 
@@ -31,7 +32,13 @@ def report_filename(snap: str) -> str:
 
 def build_daily_report(conn, snap: str, *, include_detail: bool = False, full_detail: bool = False) -> bytes:
     sheets = calc.compute(conn, snap)
-    wb = load_workbook(STYLE)
+    if STYLE.is_file():
+        wb = load_workbook(STYLE)
+    else:
+        wb = load_workbook(FALLBACK_STYLE)
+        for name in list(wb.sheetnames):
+            if name not in SUMMARY_NAMES:
+                del wb[name]
     by_name = {sh.name: sh for sh in sheets.values()}
     for ws in wb.worksheets:
         sh = by_name.get(ws.title)

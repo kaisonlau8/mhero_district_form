@@ -4,8 +4,7 @@
 <header class="ant-page-header">
   <div class="ant-page-header-heading">
     <h1>{{ ds.title }}</h1>
-    <div class="ant-page-header-sub">{{ ds.template_sheet }} · {% if filters_on %}筛选后 {{ total }} 行{% else %}共 {{ total }} 行{% endif %}</div>
-    <div class="ant-page-header-meta">{% if not authorized %}<span class="ant-tag ant-tag-warning">已脱敏：VIN / 姓名</span>{% else %}<span class="ant-tag ant-tag-success">已授权完整视图</span>{% endif %}</div>
+    <div class="ant-page-header-sub">{% if filters_on %}筛选后 {{ total }} 行{% else %}共 {{ total }} 行{% endif %}</div>
   </div>
   <div class="ant-page-header-actions"><a class="btn btn-export" href="{{ export_url }}" title="导出当前筛选结果为 Excel"><svg class="ai" aria-hidden="true"><use href="#i-download"/></svg>导出 Excel（当前筛选）</a></div>
 </header>
@@ -30,7 +29,6 @@
     </div>
   </form>
   {% if ds.notes %}<details class="ant-collapse ant-collapse-ghost ant-mt-2"><summary><svg class="ai" aria-hidden="true"><use href="#i-info-circle"/></svg>口径说明</summary><div class="ant-collapse-content"><p class="muted" style="margin:0">{{ ds.notes }}</p></div></details>{% endif %}
-  {% if not authorized %}<div class="ant-alert ant-alert-info ant-mt-2"><span class="ant-alert-icon"><svg class="ai" aria-hidden="true"><use href="#i-info-circle"/></svg></span><div class="ant-alert-content">客户级字段已脱敏（VIN 仅显示前3后4位，姓名仅保留首字）。导出同样为脱敏版。</div></div>{% endif %}
   </div>
 </div>
 
