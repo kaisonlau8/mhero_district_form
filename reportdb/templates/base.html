@@ -221,8 +221,11 @@
     {% if user and user.role == 'readonly_admin' and (P.startswith('/admin') or P.startswith('/settings')) %}<div class="ant-alert ant-alert-info" id="readonly-banner"><span class="ant-alert-icon"><svg class="ai" aria-hidden="true"><use href="#i-info-circle"/></svg></span><div class="ant-alert-content">你是只读管理员：可以查看全部管理页和导出，不能审批、修改设置或管理账号。</div></div>{% endif %}
     {% block body %}{% endblock %}
     <footer class="ant-page-footer">
-      {% if date %}快照 {{ date }}{% endif %}{% if snap.ingested_at %} · 数据载入 {{ snap.ingested_at }}{% endif %}{% if stores_synced_at %} · 门店清单同步 {{ stores_synced_at }}{% endif %}
-      · 区域口径：{{ '按门店表（多维表格），不在表内的门店不计入' if mode=='store' else '【诊断模式】沿用 DMS 大区列' }}
+      <div>
+        {% if date %}快照 {{ date }}{% endif %}{% if snap.ingested_at %} · 数据载入 {{ snap.ingested_at }}{% endif %}{% if stores_synced_at %} · 门店清单同步 {{ stores_synced_at }}{% endif %}
+        · 区域口径：{{ '按门店表（多维表格），不在表内的门店不计入' if mode=='store' else '【诊断模式】沿用 DMS 大区列' }}
+      </div>
+      <div style="text-align:center;margin-top:8px">猛士科技 · 交付服务部 · 服务运营 · 刘明轩开发</div>
     </footer>
   </div>
 <script>
