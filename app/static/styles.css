@@ -108,11 +108,16 @@ body {
 
 .ghost-button,
 .primary-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
   min-height: 36px;
   border: 1px solid transparent;
   border-radius: var(--radius-2lg);
-  padding: 8px 12px;
+  padding: 0 16px;
   font: var(--type-body-medium);
+  line-height: 1;
   cursor: pointer;
   white-space: nowrap;
 }
