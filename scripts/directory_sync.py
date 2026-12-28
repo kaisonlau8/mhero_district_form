@@ -1,4 +1,4 @@
-"""同步「参与考核特约店清单」，并读写本系统全国收件人。"""
+"""同步「猛士联络人」特约店目录（兼容旧多维表格），并读写本系统全国收件人。"""
 
 from __future__ import annotations
 
@@ -23,12 +23,24 @@ NATIONAL_PATH = PLUGIN_ROOT / "config" / "national_recipients.json"
 SYNC_STATE_PATH = PLUGIN_ROOT / ".runtime" / "directory-sync-state.json"
 
 
+def _contacts_config() -> tuple[str, str, str]:
+    url = os.getenv("MHERO_CONTACTS_URL", "").strip().rstrip("/")
+    token = os.getenv("MHERO_CONTACTS_TOKEN", "").strip()
+    export_file = os.getenv("MHERO_CONTACTS_EXPORT_PATH", "").strip()
+    return url, token, export_file
+
+
+def contacts_configured() -> bool:
+    url, _, export_file = _contacts_config()
+    return bool(url or export_file)
+
+
 def _directory_config() -> tuple[str, str, str]:
     app_token = os.getenv("DIRECTORY_BITABLE_APP_TOKEN", "").strip()
     table_id = os.getenv("DIRECTORY_TABLE_ID", "").strip()
     view_id = os.getenv("DIRECTORY_VIEW_ID", "").strip()
     if not app_token or not table_id:
-        raise RuntimeError("缺少 DIRECTORY_BITABLE_APP_TOKEN 或 DIRECTORY_TABLE_ID")
+        raise RuntimeError("缺少 MHERO_CONTACTS_URL / MHERO_CONTACTS_EXPORT_PATH（或旧 DIRECTORY_BITABLE_* 配置）")
     return app_token, table_id, view_id
 
 
@@ -187,58 +199,147 @@ def load_sync_state() -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def sync_directory() -> dict:
-    records = _fetch_records()
+def _fetch_contacts_payload() -> dict[str, Any]:
+    url, token, export_file = _contacts_config()
+    http_err: Exception | None = None
+    if url:
+        headers = {"X-MHero-Token": token} if token else {}
+        endpoint = url if url.endswith("/api/v1/directory") else f"{url}/api/v1/directory"
+        try:
+            req = urllib.request.Request(endpoint, headers=headers)
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+            if isinstance(payload, dict) and isinstance(payload.get("stores"), list):
+                return payload
+            raise RuntimeError("猛士联络人接口返回格式异常")
+        except Exception as exc:  # noqa: BLE001
+            http_err = exc
+    if export_file:
+        path = Path(export_file)
+        if path.exists():
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(payload, dict) and isinstance(payload.get("stores"), list):
+                return payload
+            raise RuntimeError(f"猛士联络人导出文件格式异常: {path}")
+        if http_err is None:
+            raise RuntimeError(f"猛士联络人导出文件不存在: {path}")
+    if http_err is not None:
+        raise RuntimeError(f"从猛士联络人拉取联系人失败: {http_err}") from http_err
+    raise RuntimeError("未配置 MHERO_CONTACTS_URL 或 MHERO_CONTACTS_EXPORT_PATH")
+
+
+def fetch_contacts_stores() -> tuple[list[dict], list[str]]:
+    payload = _fetch_contacts_payload()
     stores: list[dict] = []
     missing: list[str] = []
-    for fields in records:
-        code = _field_text(fields.get("店代码") or fields.get("门店编码"))
+    for raw in payload.get("stores") or []:
+        if not isinstance(raw, dict):
+            continue
+        if str(raw.get("status") or "active").strip().lower() == "retired":
+            continue
+        code = _field_text(raw.get("code"))
         if not code:
             continue
-        sup_name, sup_open_id = _parse_user(fields.get("督导"))
-        managers = _manager_slots(fields)
-        name = _field_text(fields.get("店名称") or fields.get("门店名称"))
+        name = _field_text(raw.get("name"))
+        sup_raw = raw.get("supervisor") if isinstance(raw.get("supervisor"), dict) else {}
+        sup = {
+            "name": _field_text(sup_raw.get("name")),
+            "phone": _normalize_phone(sup_raw.get("phone")),
+            "open_id": _field_text(sup_raw.get("open_id")),
+        }
+        raw_mgrs = raw.get("service_managers")
+        if not isinstance(raw_mgrs, list):
+            single = raw.get("service_manager")
+            raw_mgrs = [single] if isinstance(single, dict) else []
+        managers = []
+        for item in raw_mgrs:
+            if not isinstance(item, dict):
+                continue
+            person = {
+                "name": _field_text(item.get("name")),
+                "phone": _normalize_phone(item.get("phone")),
+                "open_id": _field_text(item.get("open_id")),
+            }
+            if person["name"] or person["phone"] or person["open_id"]:
+                managers.append(person)
         if not managers:
             missing.append(f"{code} {name}".strip())
         stores.append(
             {
                 "code": code,
                 "name": name,
-                "region": normalize_region(fields.get("区域")),
-                "province": _field_text(fields.get("门店省")),
-                "city": _field_text(fields.get("门店市")),
-                "district": _field_text(fields.get("门店区")),
-                "supervisor": {
-                    "name": sup_name,
-                    "phone": _normalize_phone(fields.get("督导手机号")),
-                    "open_id": sup_open_id,
-                },
+                "region": normalize_region(raw.get("region")),
+                "province": _field_text(raw.get("province")),
+                "city": _field_text(raw.get("city")),
+                "district": _field_text(raw.get("district")),
+                "supervisor": sup,
                 "service_manager": dict(managers[0]) if managers else {"name": "", "phone": "", "open_id": ""},
                 "service_managers": managers,
             }
         )
+    return stores, missing
+
+
+def sync_directory() -> dict:
+    if contacts_configured():
+        stores, missing = fetch_contacts_stores()
+        record_count = len(stores)
+        source = "m-hero-contacts"
+    else:
+        records = _fetch_records()
+        stores = []
+        missing = []
+        for fields in records:
+            code = _field_text(fields.get("店代码") or fields.get("门店编码"))
+            if not code:
+                continue
+            sup_name, sup_open_id = _parse_user(fields.get("督导"))
+            managers = _manager_slots(fields)
+            name = _field_text(fields.get("店名称") or fields.get("门店名称"))
+            if not managers:
+                missing.append(f"{code} {name}".strip())
+            stores.append(
+                {
+                    "code": code,
+                    "name": name,
+                    "region": normalize_region(fields.get("区域")),
+                    "province": _field_text(fields.get("门店省")),
+                    "city": _field_text(fields.get("门店市")),
+                    "district": _field_text(fields.get("门店区")),
+                    "supervisor": {
+                        "name": sup_name,
+                        "phone": _normalize_phone(fields.get("督导手机号")),
+                        "open_id": sup_open_id,
+                    },
+                    "service_manager": dict(managers[0]) if managers else {"name": "", "phone": "", "open_id": ""},
+                    "service_managers": managers,
+                }
+            )
+        record_count = len(records)
+        source = "bitable"
     if not stores:
-        raise RuntimeError("参与考核特约店清单未返回有效门店")
+        raise RuntimeError("猛士联络人未返回有效门店")
     regions = sorted({item["region"] for item in stores if item.get("region")})
     synced_at = beijing_strftime("%Y-%m-%d %H:%M:%S")
     DIRECTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
     DIRECTORY_PATH.write_text(
-        json.dumps({"synced_at": synced_at, "stores": stores, "regions": regions}, ensure_ascii=False, indent=2) + "\n",
+        json.dumps({"synced_at": synced_at, "source": source, "stores": stores, "regions": regions}, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
     for label in missing:
         print(f"[directory-sync] 无售后负责人: {label}")
     result = {
         "ok": True,
+        "source": source,
         "synced_at": synced_at,
-        "record_count": len(records),
+        "record_count": record_count,
         "store_count": len(stores),
         "region_count": len(regions),
         "missing_manager_count": len(missing),
     }
     SYNC_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
     SYNC_STATE_PATH.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"[directory-sync] 门店 {result['store_count']} 家，区域 {result['region_count']} 个")
+    print(f"[directory-sync] 来源={source} 门店 {result['store_count']} 家，区域 {result['region_count']} 个")
     return result
 
 

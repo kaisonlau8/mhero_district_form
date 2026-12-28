@@ -55,7 +55,7 @@
 {% set bad = [] %}
 {% for key, qd in quality.items() if qd.excluded_rows %}{% if bad.append(1) %}{% endif %}{% endfor %}
   <h3 class="sec">被剔除的明细 {% if bad %}<span class="badge b-warn">有不在门店表内的门店</span>{% else %}<span class="badge b-ok">全部在门店表内</span>{% endif %}</h3><div class="inner">
-  <p class="muted">以多维表格「参与考核特约店清单」为准：门店不在表内（或已停用）的明细行<b>不计入任何指标</b>（区域、直营店、全国均不含）。下表列出被剔除的行数与主要门店。</p>
+  <p class="muted">以「猛士联络人」在网特约店名单为准：门店不在名单内（或已退网）的明细行<b>不计入任何指标</b>（区域、直营店、全国均不含）。下表列出被剔除的行数与主要门店。</p>
   <div class="tw"><table><thead><tr><th class="nosort">数据集</th><th class="nosort num">总行数</th><th class="nosort num">计入</th><th class="nosort num">剔除</th><th class="nosort" data-card-label="主要被剔除门店" data-card-sub="行数">主要被剔除门店（行数）</th></tr></thead><tbody>
   {% for key, qd in quality.items() if qd.excluded_rows is defined %}<tr><td>{{ qd.title }}</td><td class="num">{{ qd.rows }}</td><td class="num">{{ qd.in_scope_rows }}</td><td class="num">{{ qd.excluded_rows }}</td>
     <td>{% for t in qd.excluded_stores[:6] %}{{ t.store }}（{{ t.rows }}）{% if not loop.last %}、{% endif %}{% endfor %}{% if qd.excluded_stores|length > 6 %} 等 {{ qd.excluded_stores|length }} 家…{% endif %} <a href="/api/quality?date={{ date }}">完整清单</a></td></tr>{% endfor %}

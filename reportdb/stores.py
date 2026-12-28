@@ -149,12 +149,30 @@ def sync_from_directory_json(conn: sqlite3.Connection, path: Path | None = None,
     return res
 
 
-def sync_from_bitable(conn: sqlite3.Connection, **kw) -> dict[str, int]:
-    """直接读多维表格（只读 GET），只写 DB。需要 .env 里的 APP_ID/APP_SECRET/DIRECTORY_*。"""
+def sync_from_contacts(conn: sqlite3.Connection, **kw) -> dict[str, int]:
+    """从「猛士联络人」同步门店与督导（MHERO_CONTACTS_URL / MHERO_CONTACTS_EXPORT_PATH），只写 DB。"""
     scripts = str(config.PROJECT_ROOT / "scripts")
     if scripts not in sys.path:
         sys.path.insert(0, scripts)
     import directory_sync as ds  # noqa: WPS433
+
+    stores, _ = ds.fetch_contacts_stores()
+    if not stores:
+        raise StoreSyncAborted("猛士联络人未返回有效门店，已放弃同步，保留现有门店表")
+    res = upsert_stores(conn, stores, source="contacts", **kw)
+    set_meta(conn, "stores_directory_synced_at", _now())
+    return res
+
+
+def sync_from_bitable(conn: sqlite3.Connection, **kw) -> dict[str, int]:
+    """同步门店表：优先从「猛士联络人」读取；未配置联络人源时才回退旧多维表格只读 GET。"""
+    scripts = str(config.PROJECT_ROOT / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import directory_sync as ds  # noqa: WPS433
+
+    if ds.contacts_configured():
+        return sync_from_contacts(conn, **kw)
 
     stores = []
     for fields in ds._fetch_records():

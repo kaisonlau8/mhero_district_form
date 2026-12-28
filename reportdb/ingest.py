@@ -18,7 +18,7 @@ from . import calc, config
 from .datasets import DATASETS
 from .db import connect, migrate
 from .loaders import load_directory_sources, load_report_workbook, to_db_rows
-from .stores import StoreSyncAborted, apply_dms_regions, region_lookup_factory, sync_from_bitable, sync_from_directory_json
+from .stores import StoreSyncAborted, apply_dms_regions, region_lookup_factory, sync_from_bitable, sync_from_contacts, sync_from_directory_json
 
 
 def _today() -> str:
@@ -133,8 +133,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--date", default="", help="快照日期 YYYY-MM-DD，默认今天（北京时间）")
     ap.add_argument("--db", default="")
     ap.add_argument("--region-mode", choices=["store", "source"], default=None, help=argparse.SUPPRESS)  # 诊断用，默认 store
-    ap.add_argument("--sync-stores", choices=["bitable", "json"], default=None,
-                    help="先同步门店表：bitable=读多维表格（只读）；json=读 data/store_directory.json 缓存")
+    ap.add_argument("--sync-stores", choices=["contacts", "bitable", "json"], default=None,
+                    help="先同步门店表：contacts=读猛士联络人；bitable=优先猛士联络人（兼容旧名）；json=读 data/store_directory.json 缓存")
     ap.add_argument("--no-calc", action="store_true")
     ap.add_argument("--keep-days", type=int, default=0, help="清理 N 天前的快照（0=不清理）")
     ap.add_argument("--recompute", action="store_true", help="只重算 --date 指定的快照，不重新载入")
@@ -147,7 +147,9 @@ def main(argv: list[str] | None = None) -> int:
     conn = connect(args.db or None)
     migrate(conn)
     try:
-        if args.sync_stores == "bitable":
+        if args.sync_stores == "contacts":
+            print("stores:", sync_from_contacts(conn))
+        elif args.sync_stores == "bitable":
             print("stores:", sync_from_bitable(conn))
         elif args.sync_stores == "json":
             print("stores:", sync_from_directory_json(conn))
