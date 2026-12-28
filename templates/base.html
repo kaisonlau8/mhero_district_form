@@ -27,7 +27,7 @@
     .nav h1 { font: var(--type-headline); display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
     .nav .brand-logo { height: 28px; width: auto; display: block; }
     .menu { display: flex; align-items: center; gap: 4px; min-width: 0; }
-    .nav .menu a { color: var(--color-text-secondary); text-decoration: none; font: var(--type-body-medium); padding: 8px 12px; border-radius: var(--radius-2lg); white-space: nowrap; }
+    .nav .menu a { display: inline-flex; align-items: center; height: 36px; color: var(--color-text-secondary); text-decoration: none; font: var(--type-body-medium); line-height: 1; padding: 0 12px; border-radius: var(--radius-2lg); white-space: nowrap; }
     @media (hover: hover) {
       .nav .menu a:hover { background: var(--color-dropdown-item-hover-background); color: var(--color-text-primary); }
     }
@@ -60,16 +60,16 @@
     .field { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
     .field label { font-size: 14px; min-width: 72px; color: var(--text); }
     .field input[type="number"], .field select, .field input[type="file"], .actions input[type="file"] {
-      padding: 6px 12px; min-height: 36px; border: 1px solid var(--color-border-button-default);
+      padding: 4px 12px; height: 36px; border: 1px solid var(--color-border-button-default);
       border-radius: var(--radius-2lg); font: var(--type-body); background: var(--card-bg);
     }
-    .check { display: flex; align-items: center; gap: 8px; font-size: 14px; }
-    .check input { width: 16px; height: 16px; accent-color: var(--color-accent-600); }
+    .check { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; min-height: 36px; }
+    .check input { width: 16px; height: 16px; margin: 0; accent-color: var(--color-accent-600); }
     .muted { color: var(--gray); font-size: 13px; }
     .badge-red { background: var(--color-status-rose-background); color: var(--color-status-rose-text); }
     .badge-green { background: var(--color-status-lime-background); color: var(--color-status-lime-text); }
-    th, td { padding: 8px 10px; }
-    .actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
+    th, td { padding: 8px 10px; vertical-align: middle; }
+    .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
     pre.log {
       background: var(--color-background-secondary-default); color: var(--color-text-primary);
       padding: 12px; border: 1px solid var(--color-separator-border); border-radius: var(--radius-xl);

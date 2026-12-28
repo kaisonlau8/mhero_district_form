@@ -2,10 +2,10 @@
 {% block title %}联系人 — 区域报表自动化{% endblock %}
 {% block content %}
 <style>
-  .form-row { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; margin-bottom: 12px; }
-  .form-group { display: flex; flex-direction: column; gap: 4px; }
+  .form-row { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 14px; }
+  .form-group { display: flex; flex-direction: column; gap: 4px; min-width: 180px; }
   .form-group label { font-size: 13px; color: var(--gray); }
-  .form-group input { padding: 8px 10px; border: 1px solid var(--border); border-radius: 4px; font-size: 14px; }
+  .form-group input { height: 36px; padding: 4px 12px; border: 1px solid var(--border); border-radius: var(--radius-2lg); font-size: 14px; background: var(--card-bg); }
 </style>
 <h2 style="font-size:20px; margin-bottom:16px;">全国收件人</h2>
 <div class="card">

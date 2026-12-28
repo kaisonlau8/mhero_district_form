@@ -26,7 +26,7 @@
   </div>
 </div>
 
-<div class="card" style="border-left: 4px solid var(--orange);">
+<div class="card">
   <h2>DMS 登录监控</h2>
   <p class="muted" style="margin-bottom:12px;">
     每 30 秒采样共享浏览器标签，收集「退出登录 / SSO / 会话过期」事件。不会把导航里的「退出登录」按钮当成已登出。
@@ -44,7 +44,7 @@
   </div>
 </div>
 
-<div class="card" style="border-left: 4px solid var(--orange);">
+<div class="card">
   <h2>任务参数</h2>
   <p class="muted" style="margin-bottom:12px;">
     每天 08:30 按已保存配置自动跑完整流水线。服务管理报表使用下方年份/季度。
@@ -69,17 +69,17 @@
     </label>
   </div>
   <div class="actions">
-    <button class="btn btn-primary btn-sm" id="btn-save" onclick="saveSettings()">保存配置</button>
-    <button class="btn btn-success btn-sm" id="btn-run" onclick="runPipeline(false)">爬取并生成报表</button>
-    <button class="btn btn-outline btn-sm" id="btn-skip" onclick="runPipeline(true)">仅用已下载文件生成</button>
-    <a class="btn btn-outline btn-sm" href="/api/report/latest" download id="latestReportLink" {% if not latest_report %}style="display:none"{% endif %}><svg class="ai" aria-hidden="true"><use href="#i-download"/></svg>下载报表</a>
+    <button class="btn btn-primary" id="btn-save" onclick="saveSettings()">保存配置</button>
+    <button class="btn btn-success" id="btn-run" onclick="runPipeline(false)">爬取并生成报表</button>
+    <button class="btn btn-outline" id="btn-skip" onclick="runPipeline(true)">仅用已下载文件生成</button>
+    <a class="btn btn-outline" href="/api/report/latest" download id="latestReportLink" {% if not latest_report %}style="display:none"{% endif %}><svg class="ai" aria-hidden="true"><use href="#i-download"/></svg>下载报表</a>
   </div>
   <p id="task-detail" class="muted">会话：<code>{{ session_home }}</code> · 浏览器 {{ browser_label }}</p>
   {% if engine_reportdb %}<p class="muted">报表引擎：<b>系统统一计算（reportdb）</b>——日报由系统入库、计算并导出（无公式、不依赖 Excel 模板），飞书推送格式不变。在线查看与下载：reportdb 网页的「日报导出」。</p>
   {% else %}<p class="muted">导出与飞书推送均为完整公式版；用 Excel 打开后会按模板公式自动重算。</p>{% endif %}
 </div>
 
-{% if not engine_reportdb %}<div class="card" style="border-left: 4px solid var(--blue);">
+{% if not engine_reportdb %}<div class="card">
   <h2>默认模板</h2>
   <p class="muted" style="margin-bottom:12px;">
     流水线使用 <code>app/assets/report_template.xlsx</code>。模板需人工更新时在此上传覆盖（会自动备份旧文件）。
@@ -87,12 +87,12 @@
   <div id="templateInfo" class="muted" data-ds-skeleton style="margin-bottom:12px;">加载中…</div>
   <div class="actions">
     <input id="templateFile" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
-    <button class="btn btn-primary btn-sm" onclick="uploadTemplate()">上传并设为默认模板</button>
+    <button class="btn btn-primary" onclick="uploadTemplate()">上传并设为默认模板</button>
     <a class="link" href="/api/template/download" id="downloadTemplate">下载当前默认模板</a>
   </div>
 </div>{% endif %}
 
-<div class="card" style="border-left: 4px solid var(--turquoise);">
+<div class="card">
   <h2>运行状态</h2>
   <div id="status" class="muted" data-ds-skeleton>加载中…</div>
   <div class="ds-collapse" data-ds-title="运行日志" data-ds-count="1">
