@@ -140,12 +140,60 @@ def _sup_phone(r: dict) -> str | None:
     return digits if re.fullmatch(r"1\d{10}", digits) else None
 
 
+def sync_direct_segment_from_groups(conn: sqlite3.Connection, groups_export: Path | str | None = None) -> int:
+    """从「门店与用户分群（m-hero-groups）」的 direct-stores 分群同步直营门店标记（stores.direct_order）。
+
+    仅在配置 MHERO_GROUPS_EXPORT_PATH（或显式传参）且包含非空 direct-stores 分群时生效，
+    未配置时保持原有 direct_order 不变。
+    """
+    import os
+
+    raw = str(groups_export) if groups_export is not None else os.getenv("MHERO_GROUPS_EXPORT_PATH", "").strip()
+    if not raw:
+        return 0
+    path = Path(raw).expanduser()
+    if not path.is_file():
+        return 0
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0
+    direct_codes: list[str] = []
+    for seg in (data.get("segments") or []) if isinstance(data, dict) else []:
+        if isinstance(seg, dict) and seg.get("slug") == "direct-stores":
+            direct_codes = [str(c).strip() for c in (seg.get("store_codes") or []) if str(c).strip()]
+            break
+    if not direct_codes:
+        return 0
+    # 校验门店表含 direct_order 列
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(stores)")}
+    if "direct_order" not in cols:
+        return 0
+    existing_order = {
+        r["code"]: r["direct_order"]
+        for r in conn.execute("SELECT code, direct_order FROM stores WHERE direct_order IS NOT NULL")
+    }
+    ordered = sorted(
+        direct_codes,
+        key=lambda c: (existing_order.get(c) is None, existing_order.get(c) or 99999, c),
+    )
+    with conn:
+        conn.execute("UPDATE stores SET direct_order = NULL")
+        updated = 0
+        for idx, code in enumerate(ordered, 1):
+            cur = conn.execute("UPDATE stores SET direct_order = ? WHERE code = ? AND active = 1", (idx, code))
+            updated += int(cur.rowcount or 0)
+    set_meta(conn, "direct_segment_synced_at", _now())
+    return updated
+
+
 def sync_from_directory_json(conn: sqlite3.Connection, path: Path | None = None, **kw) -> dict[str, int]:
     """用本地缓存 data/store_directory.json（directory_sync 写出的文件）更新门店表。离线可用。"""
     p = Path(path) if path else config.PROJECT_ROOT / "data" / "store_directory.json"
     data = json.loads(p.read_text(encoding="utf-8"))
     res = upsert_stores(conn, data.get("stores") or [], source="directory_json", **kw)
     set_meta(conn, "stores_directory_synced_at", str(data.get("synced_at") or ""))
+    sync_direct_segment_from_groups(conn)
     return res
 
 
@@ -161,6 +209,7 @@ def sync_from_contacts(conn: sqlite3.Connection, **kw) -> dict[str, int]:
         raise StoreSyncAborted("猛士联络人未返回有效门店，已放弃同步，保留现有门店表")
     res = upsert_stores(conn, stores, source="contacts", **kw)
     set_meta(conn, "stores_directory_synced_at", _now())
+    sync_direct_segment_from_groups(conn)
     return res
 
 

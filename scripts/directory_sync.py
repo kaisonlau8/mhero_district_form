@@ -228,8 +228,42 @@ def _fetch_contacts_payload() -> dict[str, Any]:
     raise RuntimeError("未配置 MHERO_CONTACTS_URL 或 MHERO_CONTACTS_EXPORT_PATH")
 
 
+def _load_groups_snapshot() -> dict[str, Any]:
+    """可选读取「门店与用户分群（m-hero-groups）」快照，为门店目录补充统一分群与旧店别名。"""
+    export_file = os.getenv("MHERO_GROUPS_EXPORT_PATH", "").strip()
+    if export_file:
+        path = Path(export_file).expanduser()
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and isinstance(data.get("stores"), list):
+                    return data
+            except Exception:  # noqa: BLE001
+                pass
+    url = os.getenv("MHERO_GROUPS_URL", "").strip().rstrip("/")
+    if url:
+        endpoint = url if url.endswith("/api/v1/export") else f"{url}/api/v1/export"
+        token = os.getenv("MHERO_GROUPS_TOKEN", "").strip()
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        try:
+            req = urllib.request.Request(endpoint, headers=headers)
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("stores"), list):
+                return data
+        except Exception:  # noqa: BLE001
+            pass
+    return {}
+
+
 def fetch_contacts_stores() -> tuple[list[dict], list[str]]:
     payload = _fetch_contacts_payload()
+    groups_snap = _load_groups_snapshot()
+    groups_by_code = {
+        _field_text(s.get("code")): s
+        for s in (groups_snap.get("stores") or [])
+        if isinstance(s, dict) and _field_text(s.get("code"))
+    }
     stores: list[dict] = []
     missing: list[str] = []
     for raw in payload.get("stores") or []:
@@ -264,6 +298,7 @@ def fetch_contacts_stores() -> tuple[list[dict], list[str]]:
                 managers.append(person)
         if not managers:
             missing.append(f"{code} {name}".strip())
+        g_meta = groups_by_code.get(code) or {}
         stores.append(
             {
                 "code": code,
@@ -272,6 +307,8 @@ def fetch_contacts_stores() -> tuple[list[dict], list[str]]:
                 "province": _field_text(raw.get("province")),
                 "city": _field_text(raw.get("city")),
                 "district": _field_text(raw.get("district")),
+                "aliases": list(g_meta.get("aliases") or []),
+                "segments": list(g_meta.get("segments") or []),
                 "supervisor": sup,
                 "service_manager": dict(managers[0]) if managers else {"name": "", "phone": "", "open_id": ""},
                 "service_managers": managers,
@@ -320,10 +357,19 @@ def sync_directory() -> dict:
     if not stores:
         raise RuntimeError("猛士联络人未返回有效门店")
     regions = sorted({item["region"] for item in stores if item.get("region")})
+    groups_snap = _load_groups_snapshot()
     synced_at = beijing_strftime("%Y-%m-%d %H:%M:%S")
     DIRECTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    dir_payload: dict[str, Any] = {
+        "synced_at": synced_at,
+        "source": source,
+        "stores": stores,
+        "regions": regions,
+    }
+    if groups_snap:
+        dir_payload["segments"] = groups_snap.get("segments") or []
     DIRECTORY_PATH.write_text(
-        json.dumps({"synced_at": synced_at, "source": source, "stores": stores, "regions": regions}, ensure_ascii=False, indent=2) + "\n",
+        json.dumps(dir_payload, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
     for label in missing:
