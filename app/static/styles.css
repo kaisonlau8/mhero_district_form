@@ -133,9 +133,11 @@ body {
   .primary-button:hover:not(:disabled) { background: var(--gradient-button-primary-hover); }
 }
 
-.ghost-button:focus-visible, .primary-button:focus-visible {
-  outline: 2px solid var(--color-border-focus-ring);
-  outline-offset: 2px;
+*, *::before, *::after,
+*:focus, *:focus-visible {
+  outline: 0 none !important;
+  outline-width: 0 !important;
+  outline-offset: 0 !important;
 }
 
 .primary-button:disabled {
