@@ -10,7 +10,7 @@
 <h2 style="font-size:20px; margin-bottom:16px;">全国收件人</h2>
 <div class="card">
   <h2>全国收件人</h2>
-  <p class="muted">区域报表不发给门店。群机器人通知保持不变，报表成功或失败时再私聊这里的人；有 Excel 时一并发送文件。</p>
+  <p class="muted">报表生成后将同步推送给以下收件人。</p>
   <form method="post" action="/contacts/national/add">
     <div class="form-row">
       <div class="form-group"><label>姓名</label><input name="name" required placeholder="姓名"></div>
@@ -19,7 +19,7 @@
     </div>
   </form>
   <table>
-    <thead><tr><th>姓名</th><th>手机号</th><th>解析</th><th>操作</th></tr></thead>
+    <thead><tr><th>姓名</th><th>手机号</th><th>飞书账号</th><th>操作</th></tr></thead>
     <tbody>
     {% for item in national_list %}
     <tr>

@@ -3,7 +3,7 @@
 <header class="ant-page-header">
   <div class="ant-page-header-heading">
     <h1>{{ u.display_name or u.username }} 可申请的门店</h1>
-    <div class="ant-page-header-sub">只按飞书联络表的「督导」字段自动匹配（督导手机号 = 账号 {{ u.username }}，或督导姓名 = {{ u.supervisor_name or '—' }}）；不再手工分配。查看不受限：督导看全国全部明细。</div>
+    <div class="ant-page-header-sub">按「猛士联络人」中的督导关系自动匹配（账号 {{ u.username }} / 督导 {{ u.supervisor_name or '—' }}）。</div>
   </div>
   <div class="ant-page-header-actions">
     {% set xl_url = "/export/admin/users/" ~ u.id ~ "/stores.xlsx" %}{% set xl_fixed = false %}{% include "_export_btn.html" %}

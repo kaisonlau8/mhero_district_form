@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}控制台 — 区域报表自动化{% endblock %}
 {% block content %}
-<h2 style="font-size:20px; margin-bottom:16px;">DMS 爬取与报表生成</h2>
+<h2 style="font-size:20px; margin-bottom:16px;">DMS 数据同步与报表生成</h2>
 
 <div class="grid">
   <div class="stat">
@@ -28,9 +28,6 @@
 
 <div class="card">
   <h2>DMS 登录监控</h2>
-  <p class="muted" style="margin-bottom:12px;">
-    每 30 秒采样共享浏览器标签，收集「退出登录 / SSO / 会话过期」事件。不会把导航里的「退出登录」按钮当成已登出。
-  </p>
   <p style="font-size:14px; margin-bottom:8px;">
     当前：<strong id="session-monitor-status">—</strong>
     　今日退出：<strong id="session-monitor-count">0</strong>
@@ -46,9 +43,7 @@
 
 <div class="card">
   <h2>任务参数</h2>
-  <p class="muted" style="margin-bottom:12px;">
-    每天 08:30 按已保存配置自动跑完整流水线。服务管理报表使用下方年份/季度。
-  </p>
+  <p class="muted" style="margin-bottom:12px;">每日 08:30 按以下配置自动同步数据并生成报表。</p>
   <div class="field">
     <label for="year">年份</label>
     <input id="year" type="number" value="{{ year }}" min="2020" max="2100" />
@@ -70,20 +65,18 @@
   </div>
   <div class="actions">
     <button class="btn btn-primary" id="btn-save" onclick="saveSettings()">保存配置</button>
-    <button class="btn btn-success" id="btn-run" onclick="runPipeline(false)">爬取并生成报表</button>
+    <button class="btn btn-success" id="btn-run" onclick="runPipeline(false)">同步并生成报表</button>
     <button class="btn btn-outline" id="btn-skip" onclick="runPipeline(true)">仅用已下载文件生成</button>
     <a class="btn btn-outline" href="/api/report/latest" download id="latestReportLink" {% if not latest_report %}style="display:none"{% endif %}><svg class="ai" aria-hidden="true"><use href="#i-download"/></svg>下载报表</a>
   </div>
-  <p id="task-detail" class="muted">会话：<code>{{ session_home }}</code> · 浏览器 {{ browser_label }}</p>
-  {% if engine_reportdb %}<p class="muted">报表引擎：<b>系统统一计算（reportdb）</b>——日报由系统入库、计算并导出（无公式、不依赖 Excel 模板），飞书推送格式不变。在线查看与下载：reportdb 网页的「日报导出」。</p>
-  {% else %}<p class="muted">导出与飞书推送均为完整公式版；用 Excel 打开后会按模板公式自动重算。</p>{% endif %}
+  <p id="task-detail" class="muted">浏览器：{{ browser_label }}</p>
+  {% if engine_reportdb %}<p class="muted">当前模式：<b>系统统一计算</b>，日报统一入库计算并推送飞书。</p>
+  {% else %}<p class="muted">导出与飞书推送均为完整公式版。</p>{% endif %}
 </div>
 
 {% if not engine_reportdb %}<div class="card">
   <h2>默认模板</h2>
-  <p class="muted" style="margin-bottom:12px;">
-    流水线使用 <code>app/assets/report_template.xlsx</code>。模板需人工更新时在此上传覆盖（会自动备份旧文件）。
-  </p>
+  <p class="muted" style="margin-bottom:12px;">如需更新日报模板，可在此上传新文件（原模板将自动备份）。</p>
   <div id="templateInfo" class="muted" data-ds-skeleton style="margin-bottom:12px;">加载中…</div>
   <div class="actions">
     <input id="templateFile" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />

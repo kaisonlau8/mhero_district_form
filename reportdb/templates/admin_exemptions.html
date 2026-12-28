@@ -29,7 +29,7 @@
     <div class="ant-filter-item"><label>申请日期</label><input class="ant-input" type="date" name="date_from" value="{{ date_from }}"> <span class="muted">~</span> <input class="ant-input" type="date" name="date_to" value="{{ date_to }}"></div>
     <div class="ant-filter-actions"><button class="ant-btn" type="submit"><svg class="ai" aria-hidden="true"><use href="#i-search"/></svg>筛选</button></div>
   </form>
-  <details class="hint ant-mt-2"><summary>说明</summary><p class="muted">批准 <b>修正结果</b> = 该 VIN 在该指标上从生效日期起（含历史快照，按下方日期重算）由「否」改成「是」，<b>分母不变</b>，只对该指标有效；批准 <b>剔除</b> = 整辆车在所有指标里分子分母都不计，永久生效（撤销才恢复，到期日期对剔除无效），优先于修正结果。<b>已驳回</b>的申请若后续确认同意，可直接勾选并点「批准」，系统会更新状态统计并自动重算受影响快照。两类各自审批：<a href="/admin/exemptions?kind=exempt">只看修正结果</a> · <a href="/admin/exemptions?kind=exclude">只看剔除</a>。门店不在多维表格内的车辆即使批准也不计入。</p></details>
+  <details class="hint ant-mt-2"><summary>说明</summary><p class="muted">批准 <b>修正结果</b> = 该 VIN 在该指标上从生效日期起（含历史快照，按下方日期重算）由「否」改成「是」，<b>分母不变</b>，只对该指标有效；批准 <b>剔除</b> = 整辆车在所有指标里分子分母都不计，永久生效（撤销才恢复，到期日期对剔除无效），优先于修正结果。<b>已驳回</b>的申请若后续确认同意，可直接勾选并点「批准」，系统会更新状态统计并自动重算受影响快照。两类各自审批：<a href="/admin/exemptions?kind=exempt">只看修正结果</a> · <a href="/admin/exemptions?kind=exclude">只看剔除</a>。门店不在「猛士联络人」在网名单内的车辆即使批准也不计入。</p></details>
   </div>
 </div>
 

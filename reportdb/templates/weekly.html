@@ -88,9 +88,6 @@
 <header class="ant-page-header"{% if shot %} data-weekly-shot="{{ shot }}"{% endif %}>
   <div class="ant-page-header-heading">
     <h1>猛士周报{% if shot %} · 截图{% endif %}</h1>
-    {% if not shot %}
-    <div class="ant-page-header-sub">每周看一次。经营数据有当年月经营数据和季度环比。服务指标单独看。</div>
-    {% endif %}
   </div>
   <form class="ant-page-header-actions" method="get">
     {% if not demo %}

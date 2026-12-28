@@ -222,8 +222,7 @@
     {% block body %}{% endblock %}
     <footer class="ant-page-footer">
       <div>
-        {% if date %}快照 {{ date }}{% endif %}{% if snap.ingested_at %} · 数据载入 {{ snap.ingested_at }}{% endif %}{% if stores_synced_at %} · 门店清单同步 {{ stores_synced_at }}{% endif %}
-        · 区域口径：{{ '按门店表（多维表格），不在表内的门店不计入' if mode=='store' else '【诊断模式】沿用 DMS 大区列' }}
+        {% if date %}快照 {{ date }}{% endif %}{% if snap.ingested_at %} · 数据更新 {{ snap.ingested_at }}{% endif %}{% if stores_synced_at %} · 门店同步 {{ stores_synced_at }}{% endif %}{% if mode!='store' %} · 诊断模式{% endif %}
       </div>
       <div style="text-align:center;margin-top:8px">猛士科技 · 交付服务部 · 服务运营 · 刘明轩开发</div>
     </footer>

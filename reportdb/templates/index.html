@@ -20,7 +20,7 @@
 {% include "_home_legend.html" %}
 
 <div class="ant-card">
-  <div class="ant-card-head"><h2 class="ant-card-head-title">快捷入口 <span class="ant-card-head-sub">{% if summary_only %}汇总报表与日报的入口{% else %}常用报表、明细数据与管理功能的入口{% endif %}</span></h2></div>
+  <div class="ant-card-head"><h2 class="ant-card-head-title">快捷入口</h2></div>
   <div class="ant-card-body">
     <div class="ant-chip-group-label">更多报表</div>
     <div class="ant-chip-group">
@@ -67,5 +67,4 @@
   <p class="muted">剔除规则：{% for r in quality.exclusion_rules if r.enabled %}{{ r.dataset_key }}.{{ r.column_name }}{{ '=' if r.match_type=='equals' else '含' }}「{{ r.value }}」{% if not loop.last %}；{% endif %}{% endfor %}{% if is_admin %} · <a href="/settings/exclusion-rules">管理规则</a>{% endif %}（规则命中的行若本来就不在门店表内，不计入此处的数字）。</p></div>
   </div>
 </details>{% endif %}
-{% if is_admin %}<p class="ant-page-footer">JSON API：<a href="/api/tables">/api/tables</a> · <a href="/api/snapshots">/api/snapshots</a> · <a href="/api/quality">/api/quality</a> · 门店清单同步 {{ stores_synced_at or '（模板种子，未同步）' }}</p>{% endif %}
 {% endblock %}

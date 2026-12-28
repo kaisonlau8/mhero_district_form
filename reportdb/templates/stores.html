@@ -4,8 +4,7 @@
 <header class="ant-page-header">
   <div class="ant-page-header-heading">
     <h1>门店指标</h1>
-    <div class="ant-page-header-sub">每家店的指标完成情况，口径与首页、督导申请完全一致</div>
-    <div class="ant-page-header-meta">快照 {{ date }} · 共 {{ rows|length }}{% if rows|length != n_all %} / {{ n_all }}{% endif %} 家 · 分子已含已批准的「修正结果」，已扣除「剔除」（含 DMS 出口/无区域自动剔除）</div>
+    <div class="ant-page-header-meta">快照 {{ date }} · 共 {{ rows|length }}{% if rows|length != n_all %} / {{ n_all }}{% endif %} 家</div>
   </div>
   <div class="ant-page-header-actions">{% set xl_url = "/export/stores.xlsx" %}{% set xl_fixed = false %}{% include "_export_btn.html" %}</div>
 </header>

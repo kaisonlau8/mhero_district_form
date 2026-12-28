@@ -3,8 +3,6 @@
 <header class="ant-page-header">
   <div class="ant-page-header-heading">
     <h1>日报导出</h1>
-    <div class="ant-page-header-sub">取代 Excel 日报：由系统统一计算并导出</div>
-    <div class="ant-page-header-meta">当前报表引擎：<b>{{ '系统统一计算（reportdb）' if engine=='reportdb' else 'Excel（旧路径，尚未切换）' }}</b></div>
   </div>
   <div class="ant-page-header-actions">
     <a class="ant-btn ant-btn-primary" href="/export/daily-report.xlsx?date={{ date }}"><svg class="ai" aria-hidden="true"><use href="#i-download"/></svg>下载 {{ date }} 日报</a>
@@ -14,13 +12,12 @@
 
 <div class="ant-card">
   <div class="ant-card-body">
-  <p>文件名 <b>区域各指标情况一览MMDD.xlsx</b>，含 5 张汇总表（直营店指标 / 区域指标排序 / 直营店指标排序 / 总表 / 常备件备库率），版式与旧日报一致，数值为系统计算结果（不含公式）。口径：门店以「猛士联络人」为准、已含督导修正结果、已剔除出口车等。</p>
-  {% if engine!='reportdb' %}<div class="ant-alert ant-alert-info"><span class="ant-alert-icon"><svg class="ai" aria-hidden="true"><use href="#i-info-circle"/></svg></span><div class="ant-alert-content">定时任务设置 MHERO_REPORT_ENGINE=reportdb 后，每天 08:30 抓取完成会自动入库、导出这份日报并按原样推送飞书。</div></div>{% endif %}
+  <p>日报包含直营店指标、区域指标排序、直营店指标排序、总表与常备件备库率 5 张汇总表，统计口径以「猛士联络人」在网门店为准，已纳入审核通过的修正与剔除结果。</p>
   </div>
 </div>
 
 <div class="ant-card">
-  <div class="ant-card-head"><h2 class="ant-card-head-title">历史日报 <span class="ant-card-head-sub">可重新导出任意一天</span></h2>
+  <div class="ant-card-head"><h2 class="ant-card-head-title">历史日报</h2>
     <div class="ant-card-extra">{% set xl_url = "/export/daily-history.xlsx" %}{% set xl_fixed = true %}{% include "_export_btn.html" %}</div></div>
   <div class="ant-card-body">
   {% include "_region_bar.html" %}
