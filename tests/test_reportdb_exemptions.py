@@ -201,7 +201,14 @@ def test_validation_duplicates_withdraw_and_permissions(env):
     again = ex.request_exemptions(c, env.sup1, "renewal", SNAP1, vins=[v], category="其他", reason="再次申请")
     out = ex.review(c, env.admin, again["created"], "reject", "证据不足")
     assert out["recomputed"] == [] and counts(c, "renewal", SNAP1)[D1.casefold()] == [2, 1]
-    assert ex.review(c, env.admin, again["created"], "approve")["skipped"] == again["created"]  # 已驳回不能再批
+    assert ex.review(c, env.admin, r["created"], "approve")["skipped"] == r["created"]  # 已撤回不能批
+    # 已驳回的申请后续可以重新批准：状态、日志、统计与快照同步更新
+    re_ok = ex.review(c, env.admin, again["created"], "approve", "补充材料后同意")
+    assert re_ok["changed"] == again["created"] and re_ok["skipped"] == [] and re_ok["recomputed"] == [SNAP1]
+    assert counts(c, "renewal", SNAP1)[D1.casefold()] == [2, 2]
+    assert ex.review(c, env.admin, again["created"], "approve")["skipped"] == again["created"]  # 已批准不再重复批
+    ex.review(c, env.admin, again["created"], "revoke", "撤销")
+    assert ex.review(c, env.admin, again["created"], "approve")["skipped"] == again["created"]  # 已撤销不能直接再批
 
 
 def test_audit_trail_is_append_only(env):
@@ -373,3 +380,210 @@ def test_correction_list_all_indicators(web, ind):
     assert r.status_code == 303
     assert c.execute("SELECT COUNT(*) FROM exemptions WHERE kind='exclude'").fetchone()[0] == 0
     assert c.execute("SELECT COUNT(*) FROM exemptions WHERE kind='exempt' AND indicator=? AND status='pending'", (ind,)).fetchone()[0] == 1
+
+
+def test_rejected_exemption_reapproved_updates_counts_metrics_and_snapshots(env):
+    """已驳回的修正结果申请后续重新批准：状态统计、日志、多快照 report_results、门店指标与质量报告全部同步更新。"""
+    from reportdb import store_indicators as si
+
+    c = env.conn
+    load(c, "2025-12-31")
+    load(c, SNAP2)
+    # 预先写入 source 模式缓存，确认 recompute_from 会同步刷新且保留默认 region_mode
+    calc.compute_and_store(c, SNAP1, "source")
+    calc.compute_and_store(c, SNAP1, "store")
+
+    def stored_direct(snap, mode="store"):
+        import json
+        p = c.execute("SELECT payload FROM report_results WHERE snapshot_date=? AND table_key='direct-stores' AND region_mode=?",
+                      (snap, mode)).fetchone()[0]
+        return json.loads(p)["blocks"][0]["rows"][0][:4]
+
+    assert stored_direct(SNAP1) == [D1, 2, 1, 0.5]
+    assert stored_direct(SNAP2) == [D1, 2, 1, 0.5]
+
+    r = ex.request_exemptions(c, env.sup1, "first_service", SNAP1, vins=[vin_of("first_service", "A1")], reason="首次申请")
+    eid = r["created"][0]
+    assert ex.status_counts(c) == {"pending": 1, "approved": 0, "rejected": 0, "revoked": 0, "withdrawn": 0, "total": 1}
+    assert ex.pending_count(c) == 1
+
+    # 驳回
+    rej = ex.review(c, env.admin, [eid], "reject", "材料不全")
+    assert rej["changed"] == [eid] and rej["recomputed"] == []
+    assert ex.status_counts(c) == {"pending": 0, "approved": 0, "rejected": 1, "revoked": 0, "withdrawn": 0, "total": 1}
+    assert ex.pending_count(c) == 0
+    assert stored_direct(SNAP1) == [D1, 2, 1, 0.5]
+    assert stored_direct(SNAP2) == [D1, 2, 1, 0.5]
+
+    # 后来重新批准（rejected -> approved）
+    ok = ex.review(c, env.admin, [eid], "approve", "补齐证明，同意")
+    assert ok["changed"] == [eid] and ok["skipped"] == [] and ok["conflicts"] == []
+    assert ok["recomputed"] == [SNAP1, SNAP2]
+    assert ex.status_counts(c) == {"pending": 0, "approved": 1, "rejected": 0, "revoked": 0, "withdrawn": 0, "total": 1}
+    assert ex.status_counts(c, kind="exempt")["approved"] == 1
+    assert ex.status_counts(c, kind="exclude")["approved"] == 0
+    assert ex.pending_count(c) == 0
+
+    # 审计日志完整记录 rejected -> approved，review_comment 已更新
+    row_ = c.execute("SELECT status, review_comment, effective_from FROM exemptions WHERE id=?", (eid,)).fetchone()
+    assert (row_["status"], row_["review_comment"], row_["effective_from"]) == ("approved", "补齐证明，同意", SNAP1)
+    assert [(l["action"], l["from_status"], l["to_status"], l["comment"]) for l in ex.history(c, eid)] == [
+        ("request", None, "pending", "[修正结果] 其他：首次申请"),
+        ("reject", "pending", "rejected", "材料不全"),
+        ("approve", "rejected", "approved", "补齐证明，同意"),
+    ]
+
+    # 多快照 report_results、calc、store_indicators、flipped_counts 立即更新；生效日前快照不变
+    assert stored_direct("2025-12-31") == [D1, 2, 1, 0.5]
+    assert stored_direct(SNAP1) == [D1, 2, 2, 1.0]
+    assert stored_direct(SNAP2) == [D1, 2, 2, 1.0]
+    assert stored_direct(SNAP1, "source") == [D1, 2, 2, 1.0]
+    assert c.execute("SELECT region_mode FROM snapshots WHERE snapshot_date=?", (SNAP1,)).fetchone()[0] == "store"
+    assert ex.flipped_counts(c, SNAP1)["first_service"]["rows"] == 1
+    st_d1 = next(s for s in si.compute(c, SNAP1)["stores"] if s["name"] == D1)
+    assert st_d1["ind"]["first_service"]["num"] == 2 and st_d1["ind"]["first_service"]["corrected"] == 1
+
+    # 再次撤销可完整回滚
+    rev = ex.review(c, env.admin, [eid], "revoke", "误操作回退")
+    assert rev["recomputed"] == [SNAP1, SNAP2]
+    assert ex.status_counts(c) == {"pending": 0, "approved": 0, "rejected": 0, "revoked": 1, "withdrawn": 0, "total": 1}
+    assert stored_direct(SNAP1) == [D1, 2, 1, 0.5]
+    assert stored_direct(SNAP2) == [D1, 2, 1, 0.5]
+
+
+def test_rejected_exclusion_reapproved_updates_all_indicators_and_counts(env):
+    """已驳回的整车剔除申请后续重新批准（模拟线上真实场景）：计数更新、永久生效、受影响快照重算。"""
+    from reportdb import exclusions as excl, store_indicators as si
+
+    c = env.conn
+    load(c, SNAP2)
+    vin = vin_of("first_service", "A1")
+    r = ex.request_exclusions(c, env.sup1, SNAP1, items=[(vin, "出口车")])
+    eid = r["created"][0]
+    ex.review(c, env.admin, [eid], "reject", "待核实")
+    assert ex.status_counts(c) == {"pending": 0, "approved": 0, "rejected": 1, "revoked": 0, "withdrawn": 0, "total": 1}
+    assert counts(c, "first_service", SNAP1)[D1.casefold()] == [2, 1]
+
+    # 重新批准（即使传了 expires_at，整车剔除也应强制永久）
+    ok = ex.review(c, env.admin, [eid], "approve", "已核实出口", expires_at="2026-12-31")
+    assert ok["changed"] == [eid] and ok["recomputed"] == [SNAP1, SNAP2]
+    assert ex.status_counts(c) == {"pending": 0, "approved": 1, "rejected": 0, "revoked": 0, "withdrawn": 0, "total": 1}
+    row_ = c.execute("SELECT status, effective_from, expires_at FROM exemptions WHERE id=?", (eid,)).fetchone()
+    assert (row_["status"], row_["effective_from"], row_["expires_at"]) == ("approved", SNAP1, None)
+    assert counts(c, "first_service", SNAP1)[D1.casefold()] == [1, 1]
+    assert counts(c, "first_service", SNAP2)[D1.casefold()] == [1, 1]
+    assert excl.excluded_counts(c, SNAP1)["first_service"]["by_vin"] == 1
+    st_d1 = next(s for s in si.compute(c, SNAP1)["stores"] if s["name"] == D1)
+    assert st_d1["ind"]["first_service"]["den"] == 1 and st_d1["ind"]["first_service"]["ex_vin"] == 1
+    # 已被剔除的 VIN 不再出现在申请候选列表中
+    assert all(ex.vin_key(x["vin"]) != vin for x in ex.candidates(c, "first_service", SNAP1, None))
+    assert all(x["vin_key"] != vin for x in ex.vehicle_candidates(c, SNAP1, None))
+
+
+def test_reapprove_conflict_guard_and_batch_expires_isolation(env):
+    """冲突保护：同目标已有待审批/已批准申请时，不允许把旧的已驳回记录再批准成重复有效记录；批量审批剔除+修正不串改到期日。"""
+    c = env.conn
+    v1 = vin_of("first_service", "A1")
+    v2 = vin_of("second_service", "A1")
+
+    # 1) 同 VIN+指标：#1 驳回后，督导重新提交 #2（pending）
+    id1 = ex.request_exemptions(c, env.sup1, "first_service", SNAP1, vins=[v1], reason="第一次")["created"][0]
+    ex.review(c, env.admin, [id1], "reject", "第一次驳回")
+    id2 = ex.request_exemptions(c, env.sup1, "first_service", SNAP1, vins=[v1], reason="第二次重新提交")["created"][0]
+
+    # 单独尝试批准旧的 #1：因 #2 待审批，必须作为冲突跳过
+    res1 = ex.review(c, env.admin, [id1], "approve", "尝试批旧单")
+    assert res1["changed"] == [] and res1["skipped"] == [id1] and res1["conflicts"] == [id1]
+
+    # 同时勾选 [#1(rejected), #2(pending)]：只批准新的 #2，旧 #1 跳过
+    res_both = ex.review(c, env.admin, [id1, id2], "approve", "批新单")
+    assert res_both["changed"] == [id2] and res_both["skipped"] == [id1] and res_both["conflicts"] == [id1]
+    assert ex.status_counts(c) == {"pending": 0, "approved": 1, "rejected": 1, "revoked": 0, "withdrawn": 0, "total": 2}
+    assert ex.superseded_by_active(c, ex.list_exemptions(c, status="rejected")) == {id1: {"id": id2, "status": "approved"}}
+    # 指标分子只 +1，不重复计算
+    assert counts(c, "first_service", SNAP1)[D1.casefold()] == [2, 2]
+
+    # 2) 同一目标两条已驳回同时勾选批准：只批第一条，第二条冲突跳过
+    id3 = ex.request_exemptions(c, env.sup1, "second_service", SNAP1, vins=[v2], reason="a")["created"][0]
+    ex.review(c, env.admin, [id3], "reject", "r1")
+    id4 = ex.request_exemptions(c, env.sup1, "second_service", SNAP1, vins=[v2], reason="b")["created"][0]
+    ex.review(c, env.admin, [id4], "reject", "r2")
+    res_dup = ex.review(c, env.admin, [id3, id4], "approve", "只应批一条")
+    assert res_dup["changed"] == [id3] and res_dup["conflicts"] == [id4]
+
+    # 3) 批量审批 [剔除, 修正结果] 且指定 expires_at：剔除永久(None)，修正结果保留 expires_at
+    ex_id = ex.request_exclusions(c, env.sup1, SNAP1, items=[(vin_of("task", "A1"), "出口")])["created"][0]
+    fx_id = ex.request_exemptions(c, env.sup1, "new_policy", SNAP1, vins=[vin_of("new_policy", "A1")], reason="补录")["created"][0]
+    ex.review(c, env.admin, [ex_id, fx_id], "approve", "批量批", expires_at="2026-12-31")
+    assert c.execute("SELECT expires_at FROM exemptions WHERE id=?", (ex_id,)).fetchone()[0] is None
+    assert c.execute("SELECT expires_at FROM exemptions WHERE id=?", (fx_id,)).fetchone()[0] == "2026-12-31"
+
+
+def test_web_rejected_to_approved_updates_badges_and_reports(web):
+    """Web 端完整流程：管理员在 status=rejected 下勾选已驳回申请点「批准」，页面状态计数、详情日志、首页/接口统计与导航角标全部同步更新。"""
+    sup, adm = web["sup1"], web["admin"]
+    v = vin_of("first_service", "A1")
+
+    # 督导提交整车剔除申请
+    r = sup.post("/exclusions/request", data={"date": SNAP1, "csrf": tok(sup, "/exclusions/new"), f"xreason_{v}": "出口车待审"},
+                 follow_redirects=False)
+    assert r.status_code == 303 and "msg=" in r.headers["location"]
+
+    # 审批页初始计数：待审批 1、已批准 0、已驳回 0；顶栏角标 1
+    p0 = adm.get("/admin/exemptions").text
+    assert "待审批 1" in p0 and "已批准 0" in p0 and "已驳回 0" in p0
+    assert '<span class="badge-n">1</span>' in p0
+    eid = re.search(r'name="ids" value="(\d+)"', p0).group(1)
+
+    # 管理员驳回
+    r = adm.post("/admin/exemptions/review", data={"action": "reject", "ids": eid, "comment": "资料不足",
+                                                   "csrf": tok(adm, "/admin/exemptions")}, follow_redirects=False)
+    assert r.status_code == 303 and "msg=" in r.headers["location"]
+    p_rej = adm.get("/admin/exemptions?status=rejected").text
+    assert "待审批 0" in p_rej and "已批准 0" in p_rej and "已驳回 1" in p_rej
+    assert '<span class="badge-n">' not in p_rej
+    assert f'value="{eid}"' in p_rej
+    assert adm.get("/api/tables/direct-stores").json()["blocks"][0]["rows"][0][1] == 2
+
+    # 管理员在 status=rejected 页面勾选该条点「批准」，保留筛选参数并刷新统计
+    r = adm.post("/admin/exemptions/review", data={
+        "action": "approve", "ids": eid, "comment": "核实后同意",
+        "back": "/admin/exemptions?status=rejected",
+        "csrf": tok(adm, "/admin/exemptions?status=rejected"),
+    }, follow_redirects=False)
+    assert r.status_code == 303
+    loc = r.headers["location"]
+    assert loc.startswith("/admin/exemptions?status=rejected&") and "msg=" in loc and "err=" not in loc
+
+    p_after = adm.get(loc).text
+    assert "待审批 0" in p_after and "已批准 1" in p_after and "已驳回 0" in p_after
+    assert "已批准 1 条" in p_after and "已重算 1 个快照" in p_after
+    assert "筛选无结果" in p_after  # 已从「已驳回」列表移除
+
+    # 按类型筛选时计数随类型一致
+    assert "已批准 1" in adm.get("/admin/exemptions?kind=exclude&status=approved").text
+    assert "已批准 0" in adm.get("/admin/exemptions?kind=exempt&status=approved").text
+
+    # 汇总表、质量统计、明细页、详情日志与我的申请全部同步更新
+    assert adm.get("/api/tables/direct-stores").json()["blocks"][0]["rows"][0][1] == 1
+    assert adm.get("/api/quality").json()["exclusions"]["first_service"]["by_vin"] == 1
+    assert '<span class="ant-tag ant-tag-warning">已剔除</span>' in sup.get("/data/first-service").text
+    detail = adm.get(f"/admin/exemptions/{eid}").text
+    assert "已批准" in detail and "rejected → approved" in detail and "核实后同意" in detail
+    mine = sup.get("/exemptions/mine").text
+    assert "已批准" in mine and "核实后同意" in mine
+
+    # 对不可批准的状态（已批准再点批准）返回红色 err= 提示，而非绿色 msg=
+    r_dup = adm.post("/admin/exemptions/review", data={
+        "action": "approve", "ids": eid, "back": "/admin/exemptions?status=approved",
+        "csrf": tok(adm, "/admin/exemptions?status=approved"),
+    }, follow_redirects=False)
+    assert r_dup.status_code == 303 and "err=" in r_dup.headers["location"] and "msg=" not in r_dup.headers["location"]
+    assert "ant-alert-error" in adm.get(r_dup.headers["location"]).text
+
+    # 开放重定向防护：恶意 back 被忽略回退到 /admin/exemptions
+    r_bad = adm.post("/admin/exemptions/review", data={
+        "action": "approve", "ids": eid, "back": "https://evil.example/x",
+        "csrf": tok(adm, "/admin/exemptions"),
+    }, follow_redirects=False)
+    assert r_bad.headers["location"].startswith("/admin/exemptions?")

@@ -433,54 +433,111 @@ def _date(v: str | None, label: str) -> str | None:
 
 
 def recompute_from(conn, effective_from: str) -> list[str]:
-    from . import calc
+    from . import calc, config
 
+    default_mode = config.region_mode()
     done = []
     for r in conn.execute("SELECT snapshot_date FROM snapshots WHERE snapshot_date>=? ORDER BY snapshot_date", (effective_from,)).fetchall():
-        calc.compute_and_store(conn, r[0])
-        done.append(r[0])
+        snap = r[0]
+        other_modes = [
+            m[0] for m in conn.execute("SELECT DISTINCT region_mode FROM report_results WHERE snapshot_date=?", (snap,)).fetchall()
+            if m[0] and m[0] != default_mode
+        ]
+        for mode in other_modes:
+            calc.compute_and_store(conn, snap, mode)
+        calc.compute_and_store(conn, snap, default_mode)
+        done.append(snap)
     return done
+
+
+def _active_conflict(conn, row) -> dict[str, Any] | None:
+    """同目标（修正结果=VIN+指标，剔除=整车VIN）是否已有另一条待审批或已批准申请。"""
+    if row["kind"] == "exclude":
+        hit = conn.execute(
+            "SELECT id, status FROM exemptions WHERE id<>? AND vin_key=? AND kind='exclude' "
+            "AND status IN ('pending','approved') ORDER BY CASE status WHEN 'approved' THEN 0 ELSE 1 END, id DESC LIMIT 1",
+            (row["id"], row["vin_key"]),
+        ).fetchone()
+    else:
+        hit = conn.execute(
+            "SELECT id, status FROM exemptions WHERE id<>? AND vin_key=? AND indicator=? AND kind='exempt' "
+            "AND status IN ('pending','approved') ORDER BY CASE status WHEN 'approved' THEN 0 ELSE 1 END, id DESC LIMIT 1",
+            (row["id"], row["vin_key"], row["indicator"]),
+        ).fetchone()
+    return {"id": hit["id"], "status": hit["status"]} if hit else None
+
+
+def superseded_by_active(conn, rows: Iterable[dict]) -> dict[int, dict[str, Any]]:
+    """对已驳回的申请，检查同目标是否已有更新的待审批/已批准申请 → {row_id: {id, status}}。"""
+    out: dict[int, dict[str, Any]] = {}
+    for r in rows:
+        if r.get("status") != "rejected":
+            continue
+        hit = _active_conflict(conn, r)
+        if hit:
+            out[r["id"]] = hit
+    return out
 
 
 def review(conn, admin, ids: Iterable[int], action: str, comment: str = "", *, effective_from: str | None = None,
            expires_at: str | None = None) -> dict[str, Any]:
-    """action: approve | reject | revoke。批准/撤销后重算 effective_from 起的快照。"""
+    """action: approve | reject | revoke。
+    approve 支持批准「待审批（pending）」或重新批准「已驳回（rejected）」；
+    批准/撤销后重算 effective_from 起的快照。"""
     if admin.role != "admin":
         raise ExemptionError("需要管理员权限")
     if action not in ("approve", "reject", "revoke"):
         raise ExemptionError("操作不正确")
     eff, exp = _date(effective_from, "生效日期"), _date(expires_at, "到期日期")
-    ids = [int(i) for i in ids]
+    ids = list(dict.fromkeys(int(i) for i in ids))
     if not ids:
         raise ExemptionError("没有选中任何申请")
     if action in ("reject", "revoke") and not (comment or "").strip():
         raise ExemptionError("驳回/撤销需要填写意见")
-    need, to = {"approve": ("pending", "approved"), "reject": ("pending", "rejected"), "revoke": ("approved", "revoked")}[action]
-    changed, skipped, earliest = [], [], None
+    allowed, to = {
+        "approve": (("pending", "rejected"), "approved"),
+        "reject": (("pending",), "rejected"),
+        "revoke": (("approved",), "revoked"),
+    }[action]
+    changed, skipped, conflicts, earliest = [], [], [], None
     with conn:
         for i in ids:
             r = conn.execute("SELECT * FROM exemptions WHERE id=?", (i,)).fetchone()
-            if not r or r["status"] != need:
+            if not r or r["status"] not in allowed:
                 skipped.append(i)
                 continue
+            prev_status = r["status"]
             if action == "approve":
+                if _active_conflict(conn, r) is not None:
+                    skipped.append(i)
+                    conflicts.append(i)
+                    continue
                 e = eff or r["request_snapshot"] or datetime.now().strftime("%Y-%m-%d")
-                if r["kind"] == "exclude":
-                    exp = None   # 剔除批准后永久有效（撤销才恢复）
-                if exp and exp < e:
+                row_exp = None if r["kind"] == "exclude" else exp   # 剔除批准后永久有效（撤销才恢复）
+                if row_exp and row_exp < e:
                     raise ExemptionError("到期日期不能早于生效日期")
                 conn.execute("UPDATE exemptions SET status=?, reviewed_by=?, reviewed_at=?, review_comment=?, effective_from=?, expires_at=? WHERE id=?",
-                             (to, admin.username, _now(), comment, e, exp, i))
+                             (to, admin.username, _now(), comment, e, row_exp, i))
                 earliest = min(earliest or e, e)
             else:
                 conn.execute("UPDATE exemptions SET status=?, reviewed_by=?, reviewed_at=?, review_comment=? WHERE id=?",
                              (to, admin.username, _now(), comment, i))
-                if action == "revoke":
+                if action == "revoke" and r["effective_from"]:
                     earliest = min(earliest or r["effective_from"], r["effective_from"])
-            _log(conn, i, admin.username, action, need, to, comment)
+            _log(conn, i, admin.username, action, prev_status, to, comment)
             changed.append(i)
     recomputed = recompute_from(conn, earliest) if earliest else []
-    return {"changed": changed, "skipped": skipped, "recomputed": recomputed}
+    return {"changed": changed, "skipped": skipped, "conflicts": conflicts, "recomputed": recomputed}
+
+
+def status_counts(conn, *, kind: str = "") -> dict[str, int]:
+    """按状态统计申请条数（可选按 kind 过滤），含 total。"""
+    where, args = (" WHERE kind=?", [kind]) if kind else ("", [])
+    counts = {k: 0 for k in STATUS_CN}
+    for r in conn.execute(f"SELECT status, COUNT(*) FROM exemptions{where} GROUP BY status", args):
+        counts[r[0]] = r[1]
+    counts["total"] = sum(counts[k] for k in STATUS_CN)
+    return counts
 
 
 # ----------------------------------------------------------------------------- 列表 / 导出

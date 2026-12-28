@@ -10,7 +10,7 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urlencode
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 import hmac
 import os
@@ -1238,16 +1238,32 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return _back("/exemptions/mine", msg="已撤回")
 
     # ------------------------------------------------------------------ 豁免：管理员审批
+    def _clean_review_back(raw: str) -> str:
+        """保留 /admin/exemptions 的筛选参数，去掉旧的 msg/err，防止开放重定向。"""
+        if not raw or not raw.startswith("/admin/exemptions") or raw.startswith("//") or "\\" in raw:
+            return "/admin/exemptions"
+        parts = urlsplit(raw)
+        if parts.scheme or parts.netloc or parts.path != "/admin/exemptions":
+            return "/admin/exemptions"
+        kept = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k not in ("msg", "err")]
+        return "/admin/exemptions" + (("?" + urlencode(kept)) if kept else "")
+
     @app.get("/admin/exemptions", response_class=HTMLResponse)
     def admin_exemptions(request: Request, status: str = "pending", indicator: str = "", kind: str = "", q: str = "",
                          requester: str = "", store: str = "", region: str = "", date_from: str = "", date_to: str = "",
                          msg: str = "", err: str = "", conn=Depends(get_conn), user=Depends(admin_view_required)):
         rows = ex_mod.list_exemptions(conn, status=status, indicator=indicator, q=q, requester=requester, store=store, kind=kind,
                                       region=region, date_from=date_from, date_to=date_to)
-        counts = {r[0]: r[1] for r in conn.execute("SELECT status, COUNT(*) FROM exemptions GROUP BY status")}
+        counts = ex_mod.status_counts(conn, kind=kind)
+        superseded = ex_mod.superseded_by_active(conn, rows)
+        filter_q = {k: v for k, v in dict(indicator=indicator, kind=kind, q=q, requester=requester, store=store, region=region,
+                                          date_from=date_from, date_to=date_to).items() if v}
+        if status != "pending":
+            filter_q["status"] = status
+        back_url = "/admin/exemptions" + (("?" + urlencode(filter_q)) if filter_q else "")
         return page(request, "admin_exemptions.html", conn, user, rows=rows, msg=msg, err=err, status=status, indicator=indicator, kind=kind, kind_cn=ex_mod.KIND_CN,
                     q=q, requester=requester, store=store, region=region, date_from=date_from, date_to=date_to, regions=regions(conn), stores_list=stores_of(conn, region),
-                    counts=counts, status_cn=ex_mod.STATUS_CN, inds=ex_mod.INDICATORS,
+                    counts=counts, superseded=superseded, back_url=back_url, status_cn=ex_mod.STATUS_CN, inds=ex_mod.INDICATORS,
                     export_qs=urlencode({k: v for k, v in dict(status=status, indicator=indicator, kind=kind, q=q, requester=requester, store=store, region=region, date_from=date_from, date_to=date_to).items() if v}))
 
     @app.get("/admin/exemptions.xlsx")
@@ -1263,15 +1279,28 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                                 effective_from: str = Form(""), expires_at: str = Form(""), csrf: str = Form(""),
                                 back: str = Form("/admin/exemptions"), conn=Depends(get_conn), user=Depends(admin_required)):
         check_csrf(user, csrf)
+        target_back = _clean_review_back(back)
         try:
             res = ex_mod.review(conn, user, ids, action, comment.strip(), effective_from=effective_from, expires_at=expires_at)
         except ex_mod.ExemptionError as exc:
-            return _back("/admin/exemptions", err=str(exc))
+            return _back(target_back, err=str(exc))
         word = {"approve": "批准", "reject": "驳回", "revoke": "撤销"}[action]
-        msg = f"已{word} {len(res['changed'])} 条" + (f"，跳过 {len(res['skipped'])} 条（状态不符）" if res["skipped"] else "")
+        skip_note = ""
+        if res["skipped"]:
+            n_conf = len(res.get("conflicts") or [])
+            n_other = len(res["skipped"]) - n_conf
+            if n_conf and n_other:
+                skip_note = f"跳过 {len(res['skipped'])} 条（其中 {n_conf} 条已有待审批或已批准的同类申请，{n_other} 条状态不符）"
+            elif n_conf:
+                skip_note = f"跳过 {n_conf} 条（该车已有待审批或已批准的同类申请）"
+            else:
+                skip_note = f"跳过 {n_other} 条（状态不符）"
+        if not res["changed"]:
+            return _back(target_back, err=f"未{word}任何申请：{skip_note or '状态不符'}")
+        msg = f"已{word} {len(res['changed'])} 条" + (f"，{skip_note}" if skip_note else "")
         if res["recomputed"]:
             msg += f"；已重算 {len(res['recomputed'])} 个快照（{res['recomputed'][0]} 起）"
-        return _back("/admin/exemptions", msg=msg)
+        return _back(target_back, msg=msg)
 
     @app.get("/admin/exemptions/{ex_id}", response_class=HTMLResponse)
     def admin_exemption_detail(ex_id: int, request: Request, conn=Depends(get_conn), user=Depends(admin_view_required)):
