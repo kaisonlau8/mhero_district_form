@@ -121,18 +121,54 @@ def test_interaction_feedback_markup(anon, client):
 
 
 def test_reportdb_and_district_notifications_management(client, viewer, tmp_path, monkeypatch):
-    # 1) 区域报表（FastAPI）通知管理页与权限校验
+    import re
+    import sqlite3
+
+    # 1) 区域报表（FastAPI）顶栏去重 + 规则边界文案 + 通知管理权限与审计
+    home_html = client.get("/").text
+    hdr_m = re.search(r"<header\b[^>]*class=\"topbar\"[^>]*>.*?</header>", home_html, re.S)
+    assert hdr_m is not None
+    assert hdr_m.group(0).count('href="/notifications"') == 1, "顶栏「通知管理」不应重复出现"
+
+    excl_html = client.get("/settings/exclusion-rules").text
+    assert "不影响消息提醒" in excl_html
+    assert 'href="/notifications"' in excl_html
+
     r_page = client.get("/notifications")
     assert r_page.status_code == 200
     assert "通知管理" in r_page.text
     assert "督导提交指标修正或剔除申请提醒" in r_page.text
+    assert "/settings/exclusion-rules" in r_page.text
     assert "▼" not in r_page.text and "▾" not in r_page.text
 
     # 普通只读 viewer 可查看但不可修改
     assert viewer.get("/notifications").status_code == 200
     assert viewer.post("/api/notifications/rules", json={"name": "禁止"}).status_code == 403
+    assert viewer.post("/api/notifications/rules/report_exemption_submitted/toggle", json={"enabled": False}).status_code == 403
+    assert viewer.post("/api/notifications/rules/report_exemption_submitted/delete").status_code == 403
+    assert viewer.post("/api/notifications/test", json={"rule_id": "report_exemption_submitted", "dry_run": True}).status_code == 403
 
-    # 管理员可保存规则与演练测试
+    # 模板变量校验 + 安全测试发送防呆（禁止未填手机号真实群发）
+    r_bad_var = client.post(
+        "/api/notifications/rules",
+        json={
+            "name": "非法变量测试",
+            "trigger_type": "exemption_reviewed",
+            "delivery_mode": "notify",
+            "recipient_roles": ["applicant"],
+            "title_template": "标题",
+            "body_template": "非法字段：{不存在的字段}",
+        },
+    )
+    assert r_bad_var.status_code == 400
+
+    r_bad_test = client.post(
+        "/api/notifications/test",
+        json={"rule_id": "report_exemption_submitted", "dry_run": False, "test_phone": ""},
+    )
+    assert r_bad_test.status_code == 400
+
+    # 管理员可保存规则、启停、演练测试并记录审计日志
     r_save = client.post(
         "/api/notifications/rules",
         json={
@@ -147,22 +183,225 @@ def test_reportdb_and_district_notifications_management(client, viewer, tmp_path
     )
     assert r_save.status_code == 200
     rule_id = r_save.json()["rule"]["id"]
+    r_tog = client.post(f"/api/notifications/rules/{rule_id}/toggle", json={"enabled": False})
+    assert r_tog.status_code == 200 and r_tog.json()["rule"]["enabled"] is False
     r_test = client.post("/api/notifications/test", json={"rule_id": rule_id, "dry_run": True})
     assert r_test.status_code == 200
     assert r_test.json()["ok"] is True
+    r_del = client.post(f"/api/notifications/rules/{rule_id}/delete")
+    assert r_del.status_code == 200
 
-    # 2) DMS 数据同步控制台（Flask）通知管理页
+    # 审计表记录 notify.* 操作
+    users_html = client.get("/admin/users").text
+    assert "保存通知规则" in users_html
+    assert "启停通知规则" in users_html
+    assert "测试通知规则" in users_html
+
+    # 2) DMS 数据同步控制台（Flask）通知管理页 + 首页联动单一配置源
     import scripts.web_console as dms_wc
+    import feishu_webhook as fw
 
+    rules_file = tmp_path / "dms_rules.json"
     if dms_wc._district_notify_store is not None:
-        monkeypatch.setattr(dms_wc._district_notify_store, "path", tmp_path / "dms_rules.json")
+        monkeypatch.setattr(dms_wc._district_notify_store, "path", rules_file)
+    monkeypatch.setattr(fw, "DISTRICT_RULES_PATH", rules_file)
+
     dms_client = dms_wc.app.test_client()
     dms_resp = dms_client.get("/notifications")
     assert dms_resp.status_code == 200
     dms_html = dms_resp.get_data(as_text=True)
     assert "通知管理" in dms_html
     assert "业务数据同步与区域日报完成通知" in dms_html
+    assert 'href="/contacts"' in dms_html
     assert "▼" not in dms_html and "▾" not in dms_html
+
+    # 停用 sync_completed 规则后，首页与 /api/status 立即同步为关闭且不冲突
+    t_off = dms_client.post("/api/notifications/rules/district_sync_completed/toggle", json={"enabled": False})
+    assert t_off.status_code == 200 and t_off.get_json()["rule"]["enabled"] is False
+    st_off = dms_client.get("/api/status").get_json()
+    assert st_off["notify_summary"]["sync_completed_enabled"] is False
+    assert st_off["settings"]["notify_feishu"] is False
+    dash_off = dms_client.get("/").get_data(as_text=True)
+    assert "已在「通知管理」中停用" in dash_off
+
+    # 保存报表周期（不传 notify_feishu）不会意外重新开启已停用的通知规则
+    monkeypatch.setattr(dms_wc, "save_settings", lambda y, q, **kw: None)
+    r_set = dms_client.post("/api/settings", json={"year": 2026, "quarter": 4})
+    assert r_set.status_code == 200
+    assert r_set.get_json()["notify_summary"]["sync_completed_enabled"] is False
+
+    # 重新启用规则后，首页与 /api/status 立即同步为开启
+    t_on = dms_client.post("/api/notifications/rules/district_sync_completed/toggle", json={"enabled": True})
+    assert t_on.status_code == 200 and t_on.get_json()["rule"]["enabled"] is True
+    st_on = dms_client.get("/api/status").get_json()
+    assert st_on["notify_summary"]["sync_completed_enabled"] is True
+    assert st_on["settings"]["notify_feishu"] is True
+
+    # 只读 SSO 账号无权修改全国收件人或保存控制台设置
+    monkeypatch.setattr(dms_wc, "_district_can_edit_notify", lambda: False)
+    assert dms_client.post("/contacts/national/add", data={"name": "测试", "phone": "13800000000"}).status_code == 403
+    assert dms_client.post("/contacts/national/delete", data={"name": "测试", "phone": "13800000000"}).status_code == 403
+    assert dms_client.post("/api/settings", json={"year": 2026, "quarter": 4}).status_code == 403
+    contacts_ro = dms_client.get("/contacts").get_data(as_text=True)
+    assert "/contacts/national/add" not in contacts_ro
+    assert 'href="/notifications"' in contacts_ro
+
+
+def test_dms_pipeline_and_session_alert_follow_notify_rules(tmp_path, monkeypatch):
+    import sys
+    from pathlib import Path
+    from mhero_auth.heroclaw import NotifyConfigStore
+
+    scripts_dir = str(Path(__file__).resolve().parent.parent / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import directory_sync as dsync
+    import dms_auto_login as auto_login
+    import feishu_webhook as fw
+
+    store = NotifyConfigStore("district", tmp_path / "district_rules.json")
+    monkeypatch.setattr(fw, "DISTRICT_RULES_PATH", store.path)
+    monkeypatch.setattr(dsync, "load_national_recipients", lambda: [{"name": "全国负责人", "phone": "13800001111", "open_id": "ou_nat_1"}])
+
+    sent_hooks = []
+    sent_ims = []
+    sent_todos = []
+    monkeypatch.setattr(fw, "post_webhook", lambda payload, **kw: sent_hooks.append((payload, kw)) or {"ok": True})
+    monkeypatch.setattr(fw, "notify_national_im", lambda result, **kw: sent_ims.append((result, kw)) or {"ok": True, "sent": ["全国负责人"]})
+    monkeypatch.setattr(fw, "_dispatch_district_todos", lambda people, **kw: sent_todos.append((people, kw)) or {"created": len(people)})
+
+    ok_result = {
+        "status": "ok",
+        "year": 2026,
+        "quarter": 4,
+        "startedAt": "2026-12-29 08:30:00",
+        "finishedAt": "2026-12-29 08:32:00",
+        "report": "",
+        "crawl": {"status": "ok", "fileCount": 7},
+        "error": "",
+    }
+    # 1) 默认启用 sync_completed：按规则渲染模板并推送群 + 全国收件人
+    res_ok = fw.notify_pipeline_result(ok_result, store=store)
+    assert res_ok["ok"] is True
+    assert len(sent_hooks) == 1
+    assert "已完成" in sent_hooks[0][0]["card"]["elements"][0]["text"]["content"]
+    assert "爬取" not in sent_hooks[0][0]["card"]["elements"][0]["text"]["content"]
+    assert len(sent_ims) == 1
+    assert sent_ims[0][1]["include_national"] is True
+
+    # 2) 停用 sync_completed：完成推送跳过，但 sync_failed 掉线告警仍正常受独立规则控制（含 Todo）
+    store.set_enabled("district_sync_completed", False, actor="tester")
+    sent_hooks.clear()
+    sent_ims.clear()
+    sent_todos.clear()
+    res_skip = fw.notify_pipeline_result(ok_result, store=store)
+    assert res_skip.get("skipped") == "disabled_by_notify_rule"
+    assert not sent_hooks and not sent_ims
+
+    alert_res = auto_login.send_alert("DMS 会话已失效，请重新登录")
+    assert alert_res["ok"] is True
+    assert len(sent_hooks) == 1
+    assert "DMS 会话已失效" in sent_hooks[0][0]["card"]["elements"][0]["text"]["content"]
+    assert len(sent_todos) == 1 and sent_todos[0][1]["rule_id"] == "district_sync_failed"
+
+    # 3) 停用 sync_failed：掉线告警同步停用
+    store.set_enabled("district_sync_failed", False, actor="tester")
+    sent_hooks.clear()
+    sent_todos.clear()
+    alert_off = auto_login.send_alert("再次掉线")
+    assert alert_off["result"].get("skipped") == "disabled_by_notify_rule"
+    assert not sent_hooks and not sent_todos
+
+    # 4) run_pipeline(skip_notify=None) 不受旧 crawl_settings.json["notify_feishu"]=False 干扰，统一由「通知管理」控制
+    import run_pipeline as rp
+
+    store.set_enabled("district_sync_completed", True, actor="tester")
+    sent_hooks.clear()
+    monkeypatch.setattr(rp, "PLUGIN_ROOT", tmp_path)
+    monkeypatch.setattr(rp, "load_settings", lambda: {"year": 2026, "quarter": 4, "notify_feishu": False})
+    monkeypatch.setattr(rp, "build_from_download", lambda d, o: o / "demo.xlsx")
+    monkeypatch.delenv("MHERO_REPORT_ENGINE", raising=False)
+    monkeypatch.delenv("MHERO_REPORTDB", raising=False)
+    res_pipe = rp.run_pipeline(skip_crawl=True, skip_notify=None)
+    assert res_pipe["status"] == "ok"
+    assert len(sent_hooks) == 1, "默认调度应读取「通知管理」而非过期的 crawl_settings.notify_feishu"
+
+    # 5) 显式 skip_notify=True 仅跳过本次，不修改「通知管理」持久化规则
+    sent_hooks.clear()
+    res_pipe_skip = rp.run_pipeline(skip_crawl=True, skip_notify=True)
+    assert res_pipe_skip["status"] == "ok" and not sent_hooks
+    assert fw.is_district_trigger_enabled("sync_completed", store=store) is True
+
+
+def test_reportdb_exemption_notify_dispatches_all_reviewed_and_resolves_admin(tmp_path, monkeypatch):
+    import re
+    from fastapi.testclient import TestClient
+    import mhero_auth.heroclaw as hc_mod
+    from reportdb.auth import service as auth_svc
+    from reportdb.db import connect
+    from reportdb.webapp import create_app
+
+    db = tmp_path / "rpt_notify.sqlite3"
+    dispatched = []
+    monkeypatch.setattr(hc_mod, "is_heroclaw_enabled", lambda: True)
+    monkeypatch.setattr(
+        hc_mod,
+        "dispatch_rule_to_recipients",
+        lambda store, rule, *, context, recipients, biz_key="", **kw: dispatched.append(
+            {"rule_id": rule["id"], "context": context, "recipients": recipients, "biz_key": biz_key}
+        ) or {"ok": True},
+    )
+    monkeypatch.setenv("REPORTDB_ADMIN_NOTIFY_PHONES", "值班管理员:13900009999")
+
+    app = create_app(db)
+    c = connect(db)
+    now = "2026-12-29 10:00:00"
+    with c:
+        c.execute(
+            "INSERT INTO users(username,display_name,password_hash,role,full_detail,disabled,auth_source,created_at,supervisor_name)"
+            " VALUES (?,?,?,?,1,0,'local',?,'')",
+            ("13800008888", "超级管理员", auth_svc.hash_password("Admin123456!"), "admin", now),
+        )
+        c.execute(
+            "INSERT INTO users(username,display_name,password_hash,role,full_detail,disabled,auth_source,created_at,supervisor_name)"
+            " VALUES (?,?,?,?,1,0,'local',?,'张督导')",
+            ("13700007777", "张督导", auth_svc.hash_password("Sup12345678!"), "supervisor", now),
+        )
+        c.execute(
+            "INSERT INTO stores(code,name,region,seq,active,supervisor,supervisor_phone) VALUES ('S1','武汉光谷店','华中',1,1,'张督导','13700007777')"
+        )
+        c.execute(
+            "INSERT INTO exemptions(vin,vin_key,indicator,store_code,store_name,region,reason_category,reason,requested_by,requested_at,request_snapshot,status,kind)"
+            " VALUES ('LDP91700000000001','LDP91700000000001','first_service','S1','武汉光谷店','华中','其他','理由1','13700007777',?,'2026-12-29','pending','exempt')",
+            (now,),
+        )
+        c.execute(
+            "INSERT INTO exemptions(vin,vin_key,indicator,store_code,store_name,region,reason_category,reason,requested_by,requested_at,request_snapshot,status,kind)"
+            " VALUES ('LDP91700000000002','LDP91700000000002','first_service','S1','武汉光谷店','华中','其他','理由2','13700007777',?,'2026-12-29','pending','exempt')",
+            (now,),
+        )
+    c.close()
+
+    adm = TestClient(app)
+    login(adm, "13800008888", "Admin123456!")
+    tok_html = adm.get("/admin/exemptions").text
+    m = re.search(r'name="csrf"\s+value="([^"]+)"', tok_html)
+    assert m
+    r_rev = adm.post(
+        "/admin/exemptions/review",
+        data={"action": "reject", "ids": ["1", "2"], "comment": "凭证不足", "csrf": m.group(1)},
+        follow_redirects=False,
+    )
+    assert r_rev.status_code in (302, 303)
+    assert len(dispatched) == 2, "批量审批应逐条触达全部申请"
+    assert {d["biz_key"] for d in dispatched} == {"ex-1", "ex-2"}
+    assert dispatched[0]["context"]["审批结果"] == "已驳回"
+    assert dispatched[0]["context"]["审批意见"] == "凭证不足"
+    roles_found = {(r["role"], r["phone"]) for r in dispatched[0]["recipients"]}
+    assert ("admin", "13800008888") in roles_found
+    assert ("admin", "13900009999") in roles_found
+    assert ("applicant", "13700007777") in roles_found
+    assert ("supervisor", "13700007777") in roles_found
 
 
 def test_exports(client):

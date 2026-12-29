@@ -10,10 +10,14 @@
 <header class="ant-page-header">
   <div class="ant-page-header-heading">
     <h1>全国收件人</h1>
-    <div class="ant-page-header-sub">报表生成后将同步推送给以下收件人</div>
+    <div class="ant-page-header-sub">在「通知管理」勾选全国收件人时，将向以下人员推送日报通知、告警或待办</div>
+  </div>
+  <div class="ant-page-header-actions">
+    <a class="btn btn-outline" href="/notifications"><svg class="ai" aria-hidden="true"><use href="#i-bell"/></svg>通知管理</a>
   </div>
 </header>
 <div class="card">
+  {% if can_edit %}
   <form method="post" action="/contacts/national/add">
     <div class="form-row">
       <div class="form-group"><label for="contact-name">姓名</label><input class="ant-input" id="contact-name" name="name" required placeholder="姓名"></div>
@@ -21,15 +25,17 @@
       <button type="submit" class="btn btn-primary"><svg class="ai" aria-hidden="true"><use href="#i-plus"/></svg>新增/更新</button>
     </div>
   </form>
+  {% endif %}
   <div class="tw ant-table-wrap">
   <table>
-    <thead><tr><th data-card-title>姓名</th><th>手机号</th><th>飞书账号</th><th>操作</th></tr></thead>
+    <thead><tr><th data-card-title>姓名</th><th>手机号</th><th>飞书账号</th>{% if can_edit %}<th>操作</th>{% endif %}</tr></thead>
     <tbody>
     {% for item in national_list %}
     <tr>
       <td>{{ item.name }}</td>
       <td>{{ item.phone }}</td>
       <td>{% if item.resolved %}<span class="badge badge-green">已匹配</span>{% else %}<span class="badge badge-orange">未匹配</span>{% endif %}</td>
+      {% if can_edit %}
       <td>
         <form method="post" action="/contacts/national/delete" onsubmit="return confirm('确认删除全国收件人：{{ item.name }}？');">
           <input type="hidden" name="name" value="{{ item.name }}">
@@ -37,9 +43,10 @@
           <button type="submit" class="btn btn-danger btn-sm"><svg class="ai" aria-hidden="true"><use href="#i-delete"/></svg>删除</button>
         </form>
       </td>
+      {% endif %}
     </tr>
     {% else %}
-    <tr><td colspan="4" class="muted">暂无全国收件人</td></tr>
+    <tr><td colspan="{{ 4 if can_edit else 3 }}" class="muted">暂无全国收件人</td></tr>
     {% endfor %}
     </tbody>
   </table>

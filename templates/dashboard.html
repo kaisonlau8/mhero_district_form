@@ -30,7 +30,9 @@
     <div class="num" id="notify-status" style="color:{{ 'var(--turquoise)' if notify_feishu else 'var(--gray)' }};">
       {{ '开启' if notify_feishu else '关闭' }}
     </div>
-    <div class="label">日报飞书推送</div>
+    <div class="label" id="notify-detail">
+      <a class="link" href="/notifications">日报飞书推送{% if notify_feishu and notify_summary %} · {{ notify_summary.sync_completed_mode_label }}{% endif %}</a>
+    </div>
   </div>
   <div class="stat">
     <div class="num" id="period-status">{{ year }} Q{{ quarter }}</div>
@@ -101,19 +103,20 @@
     </select>
   </div>
   <div class="field">
-    <label>飞书推送</label>
+    <label>本次推送</label>
     <label class="check">
-      <input id="notifyFeishu" type="checkbox" {% if notify_feishu %}checked{% endif %} />
-      <span>生成后推送到飞书群，并私聊本系统全国收件人（定时任务与手动运行均生效）</span>
+      <input id="notifyFeishu" type="checkbox" {% if notify_feishu %}checked{% endif %} {% if not notify_feishu %}disabled{% endif %} />
+      <span id="notifyFeishuText">{% if notify_feishu %}本次同步推送飞书（遵循「通知管理」{{ notify_summary.sync_completed_mode_label if notify_summary else '规则' }}，全国收件人 {{ notify_summary.national_count if notify_summary else 0 }} 人；取消勾选仅本次跳过）{% else %}日报推送已在「通知管理」中停用，如需推送请先在通知管理中启用{% endif %}</span>
     </label>
+    <a class="link" href="/notifications">前往通知管理</a>
   </div>
   <div class="actions">
-    <button class="btn btn-primary" id="btn-save" type="button" onclick="saveSettings()"><svg class="ai" aria-hidden="true"><use href="#i-save"/></svg>保存配置</button>
+    <button class="btn btn-primary" id="btn-save" type="button" onclick="saveSettings()"><svg class="ai" aria-hidden="true"><use href="#i-save"/></svg>保存周期配置</button>
     <button class="btn btn-success" id="btn-run" type="button" onclick="runPipeline(false)"><svg class="ai" aria-hidden="true"><use href="#i-play-circle"/></svg>同步并生成日报</button>
     <button class="btn btn-outline" id="btn-skip" type="button" onclick="runPipeline(true)"><svg class="ai" aria-hidden="true"><use href="#i-reload"/></svg>使用当前数据生成日报</button>
     <a class="btn btn-outline" href="/api/report/latest" download id="latestReportLink" {% if not latest_report %}style="display:none"{% endif %}><svg class="ai" aria-hidden="true"><use href="#i-download"/></svg>下载日报</a>
   </div>
-  {% if engine_reportdb %}<p class="muted">当前模式：<b>系统统一计算</b>，日报汇总完成后推送飞书。</p>
+  {% if engine_reportdb %}<p class="muted">当前模式：<b>系统统一计算</b>，日报汇总完成后按「通知管理」规则执行推送。</p>
   {% else %}<p class="muted">导出与飞书推送均为完整公式版。</p>{% endif %}
 </div>
 
@@ -232,12 +235,26 @@ function renderKeepaliveStatus() {
   detailEl.textContent = keepaliveNextRefreshEpoch ? ('下次刷新 ' + secondsLeft + ' 秒') : '初始化中';
 }
 
-function currentSettingsPayload(extra) {
+let notifyRuleEnabled = {{ 'true' if notify_feishu else 'false' }};
+let notifyUserToggled = false;
+
+document.getElementById('notifyFeishu').addEventListener('change', () => {
+  notifyUserToggled = true;
+});
+
+function currentPeriodPayload(extra) {
   const payload = {
     year: Number(document.getElementById('year').value),
     quarter: Number(document.getElementById('quarter').value),
-    notify_feishu: !!document.getElementById('notifyFeishu').checked,
   };
+  return Object.assign(payload, extra || {});
+}
+
+function currentSettingsPayload(extra) {
+  const chk = document.getElementById('notifyFeishu');
+  const payload = currentPeriodPayload({
+    notify_feishu: !!(notifyRuleEnabled && chk && chk.checked),
+  });
   return Object.assign(payload, extra || {});
 }
 
@@ -325,14 +342,37 @@ async function refresh() {
   pStatus.textContent = statusText;
   pStatus.style.color = running ? 'var(--orange)' : 'var(--turquoise)';
 
-  const notifyOn = !!settings.notify_feishu;
+  const ns = d.notify_summary || {};
+  const notifyOn = ns.sync_completed_enabled !== undefined ? !!ns.sync_completed_enabled : !!settings.notify_feishu;
+  const ruleChanged = notifyOn !== notifyRuleEnabled;
+  notifyRuleEnabled = notifyOn;
   document.getElementById('notify-status').textContent = notifyOn ? '开启' : '关闭';
   document.getElementById('notify-status').style.color = notifyOn ? 'var(--turquoise)' : 'var(--gray)';
-
-  const active = document.activeElement && document.activeElement.id;
-  if (active !== 'notifyFeishu') {
-    document.getElementById('notifyFeishu').checked = notifyOn;
+  const notifyDetail = document.getElementById('notify-detail');
+  if (notifyDetail) {
+    const modeSuffix = notifyOn && ns.sync_completed_mode_label ? (' · ' + ns.sync_completed_mode_label) : '';
+    notifyDetail.innerHTML = `<a class="link" href="/notifications">日报飞书推送${escapeHtml(modeSuffix)}</a>`;
   }
+
+  const chk = document.getElementById('notifyFeishu');
+  const chkText = document.getElementById('notifyFeishuText');
+  if (chk) {
+    chk.disabled = !notifyOn;
+    if (!notifyOn) {
+      chk.checked = false;
+      notifyUserToggled = false;
+    } else if (ruleChanged || !notifyUserToggled) {
+      chk.checked = true;
+    }
+  }
+  if (chkText) {
+    const natCnt = ns.national_count != null ? ns.national_count : 0;
+    const modeLbl = ns.sync_completed_mode_label || '规则';
+    chkText.textContent = notifyOn
+      ? `本次同步推送飞书（遵循「通知管理」${modeLbl}，全国收件人 ${natCnt} 人；取消勾选仅本次跳过）`
+      : '日报推送已在「通知管理」中停用，如需推送请先在通知管理中启用';
+  }
+  const active = document.activeElement && document.activeElement.id;
   if (active !== 'year' && settings.year) document.getElementById('year').value = settings.year;
   if (active !== 'quarter' && settings.quarter) document.getElementById('quarter').value = settings.quarter;
   document.getElementById('period-status').textContent = `${settings.year || '—'} Q${settings.quarter || '—'}`;
@@ -427,7 +467,7 @@ async function saveSettings() {
   const r = await fetch('/api/settings', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(currentSettingsPayload()),
+    body: JSON.stringify(currentPeriodPayload()),
   });
   const d = await r.json();
   AntFeedback.message[d.error ? 'error' : 'success'](d.message || d.error || '已保存');

@@ -122,8 +122,9 @@ def run_pipeline(
     year = int(year or settings["year"])
     quarter = int(quarter or settings["quarter"])
     if skip_notify is None:
-        # Respect console-saved toggle for launchd / default runs.
-        skip_notify = not bool(settings.get("notify_feishu", True))
+        # 长期通知开关统一由「通知管理」（heroclaw_district_rules.json）按场景独立控制；
+        # 仅当显式传入 skip_notify=True（如手动跳过本次推送）时才整次屏蔽。
+        skip_notify = False
     max_attempts = resolve_max_attempts(max_attempts)
     backoff = resolve_backoff_seconds(retry_backoff_seconds)
     download_dir = PLUGIN_ROOT / "download"
@@ -347,13 +348,8 @@ def main() -> int:
     year = args.year or None
     quarter = args.quarter or None
     if args.save_settings and year and quarter:
-        # Preserve notify toggle unless explicitly forced by flags in same call.
-        notify_flag = None
-        if args.notify:
-            notify_flag = True
-        elif args.skip_notify:
-            notify_flag = False
-        save_settings(year, quarter, notify_feishu=notify_flag)
+        # 仅保存报表周期，不以单次运行参数覆盖「通知管理」中的长期推送规则。
+        save_settings(year, quarter)
 
     if args.notify and args.skip_notify:
         print("[WARN] both --notify and --skip-notify set; using --skip-notify")

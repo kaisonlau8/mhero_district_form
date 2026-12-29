@@ -2,4 +2,8 @@
 {% block title %}通知管理 · 区域报表{% endblock %}
 {% block body %}
 {{ panel_html|safe }}
+<div class="ant-alert ant-alert-info ant-mt-3">
+  <span class="ant-alert-icon"><svg class="ai" aria-hidden="true"><use href="#i-info-circle"/></svg></span>
+  <div class="ant-alert-content">{% if can_view_admin %}本页仅负责督导申请、审批反馈与报表更新的飞书通知及待办推送；指标统计口径的数据剔除请在 <a href="/settings/exclusion-rules">剔除规则</a> 中设置，两者互不影响。{% else %}本页展示区域报表相关的飞书通知及待办规则，如需调整请联系系统管理员。{% endif %}</div>
+</div>
 {% endblock %}

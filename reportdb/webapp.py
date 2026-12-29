@@ -1726,6 +1726,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 )
         except (weekly_mod.WeeklyImportError, weekly_mod.SnapshotConflict, WeeklyParseError) as exc:
             return page(request, "weekly_import.html", conn, user, week=week, tab=tab, err=str(exc))
+        _dispatch_report_published_notify(conn, week or period_end or period_start, report_kind="周报")
         return _weekly_updated(week, tab, "已写入周快照")
 
     @app.post("/reports/weekly/commentary")
@@ -1778,6 +1779,120 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def _can_edit_report_notify(user) -> bool:
         return bool(user and user.role == "admin" and not getattr(user, "preview_admin", ""))
 
+    def _norm_mobile(raw: Any) -> str:
+        digits = "".join(ch for ch in str(raw or "") if ch.isdigit())
+        if digits.startswith("86") and len(digits) == 13:
+            digits = digits[2:]
+        return digits if (len(digits) == 11 and digits.startswith("1")) else ""
+
+    def _load_report_national_recipients() -> list[dict[str, str]]:
+        nat_path = Path(__file__).resolve().parent.parent / "config" / "national_recipients.json"
+        if not nat_path.is_file():
+            return []
+        try:
+            data = json.loads(nat_path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            return []
+        raw = data.get("recipients") if isinstance(data, dict) else data
+        if not isinstance(raw, list):
+            return []
+        out: list[dict[str, str]] = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            oid = str(item.get("open_id") or "").strip()
+            ph = _norm_mobile(item.get("phone") or "")
+            if not oid and not ph:
+                continue
+            out.append({
+                "name": str(item.get("name") or "").strip() or "全国收件人",
+                "phone": ph,
+                "open_id": oid,
+                "role": "national",
+            })
+        return out
+
+    def _resolve_report_recipients(conn, trigger_type: str, ex_d: dict[str, Any] | None = None) -> list[dict[str, str]]:
+        recips: list[dict[str, str]] = []
+        seen_role_key: set[tuple[str, str]] = set()
+
+        def _add(role: str, name: str, phone: str = "", open_id: str = "") -> None:
+            ph = _norm_mobile(phone)
+            oid = str(open_id or "").strip()
+            key = oid or ph
+            if not key or (role, key) in seen_role_key:
+                return
+            seen_role_key.add((role, key))
+            recips.append({"name": name or role, "phone": ph, "open_id": oid, "role": role})
+
+        # 1) 管理员接收人（来自活跃管理员手机号账号 + 可选环境变量 REPORTDB_ADMIN_NOTIFY_PHONES）
+        for u_row in conn.execute("SELECT username, display_name FROM users WHERE role='admin' AND disabled=0").fetchall():
+            ph = _norm_mobile(u_row["username"])
+            if ph:
+                _add("admin", u_row["display_name"] or "管理员", phone=ph)
+        for token in re.split(r"[,，;；\n]+", os.getenv("REPORTDB_ADMIN_NOTIFY_PHONES", "")):
+            tok = token.strip()
+            if not tok:
+                continue
+            if ":" in tok or "：" in tok:
+                n_part, p_part = re.split(r"[:：]", tok, maxsplit=1)
+                _add("admin", n_part.strip() or "管理员", phone=p_part.strip())
+            else:
+                _add("admin", "管理员", phone=tok)
+
+        # 2) 全国收件人（复用共享 config/national_recipients.json）
+        for nat in _load_report_national_recipients():
+            _add("national", nat["name"], phone=nat["phone"], open_id=nat["open_id"])
+
+        # 3) 门店督导与申请提交人
+        if ex_d:
+            st_row = conn.execute(
+                "SELECT supervisor, supervisor_phone FROM stores WHERE code=? OR name=? LIMIT 1",
+                (ex_d.get("store_code") or "", ex_d.get("store_name") or ""),
+            ).fetchone()
+            sup_name = (st_row["supervisor"] if st_row else "") or ""
+            sup_phone = _norm_mobile(st_row["supervisor_phone"] if st_row else "")
+
+            req_user = str(ex_d.get("requested_by") or "").strip()
+            app_phone = _norm_mobile(req_user)
+            app_name = req_user or sup_name or "申请人"
+            if req_user:
+                u_app = conn.execute(
+                    "SELECT username, display_name, supervisor_name FROM users WHERE username=? OR display_name=? LIMIT 1",
+                    (req_user, req_user),
+                ).fetchone()
+                if u_app:
+                    app_name = u_app["display_name"] or u_app["supervisor_name"] or app_name
+                    if not app_phone:
+                        app_phone = _norm_mobile(u_app["username"])
+                    if not app_phone and u_app["supervisor_name"]:
+                        s_app = conn.execute(
+                            "SELECT supervisor_phone FROM stores WHERE supervisor=? AND supervisor_phone<>'' LIMIT 1",
+                            (u_app["supervisor_name"],),
+                        ).fetchone()
+                        if s_app:
+                            app_phone = _norm_mobile(s_app["supervisor_phone"])
+            if not app_phone and sup_phone:
+                app_phone = sup_phone
+
+            if app_phone:
+                _add("applicant", app_name, phone=app_phone)
+            if sup_phone:
+                _add("supervisor", sup_name or app_name or "督导", phone=sup_phone)
+        return recips
+
+    def _rule_matches_review_result(rule: dict[str, Any], decision_label: str) -> bool:
+        rf = str((rule.get("trigger_params") or {}).get("result_filter") or "").strip()
+        if not rf or ("通过" in rf and "驳回" in rf) or "全部" in rf:
+            return True
+        if "驳回" in rf and "通过" not in rf:
+            return "驳回" in decision_label
+        if "通过" in rf or "批准" in rf:
+            return ("批准" in decision_label) or ("通过" in decision_label)
+        if "撤销" in rf:
+            return "撤销" in decision_label
+        return True
+
     def _dispatch_report_exemption_notify(
         conn,
         trigger_type: str,
@@ -1793,40 +1908,64 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             active_rules = _report_notify_store.active_rules_for_trigger(trigger_type)
             if not active_rules:
                 return
-            first_id = ex_ids[0] if isinstance(ex_ids[0], int) else getattr(ex_ids[0], "id", ex_ids[0])
-            ex_row = conn.execute("SELECT * FROM exemptions WHERE id=?", (first_id,)).fetchone()
-            if not ex_row:
+            for raw_id in ex_ids:
+                eid = raw_id if isinstance(raw_id, int) else getattr(raw_id, "id", raw_id)
+                ex_row = conn.execute("SELECT * FROM exemptions WHERE id=?", (eid,)).fetchone()
+                if not ex_row:
+                    continue
+                ex_d = dict(ex_row)
+                recips = _resolve_report_recipients(conn, trigger_type, ex_d)
+                eff_decision = decision_label or ex_mod.STATUS_CN.get(ex_d.get("status") or "", "")
+                ctx = {
+                    "申请类型": ex_mod.KIND_CN.get(ex_d.get("kind") or "", "指标申请"),
+                    "申请人": ex_d.get("requested_by") or actor_name,
+                    "区域": ex_d.get("region") or "",
+                    "门店名称": ex_d.get("store_name") or "",
+                    "指标名称": ex_mod.indicator_title(ex_d.get("indicator") or ""),
+                    "业务单号": ex_d.get("vin") or str(eid),
+                    "申请原因": ex_d.get("reason") or "",
+                    "审批结果": eff_decision,
+                    "审批意见": review_note or ex_d.get("review_comment") or "无附加说明",
+                    "报表周期": ex_d.get("request_snapshot") or "",
+                }
+                for rule in active_rules:
+                    if trigger_type == "exemption_reviewed" and not _rule_matches_review_result(rule, eff_decision):
+                        continue
+                    _hc_dispatch_rule(
+                        _report_notify_store,
+                        rule,
+                        context=ctx,
+                        recipients=recips,
+                        biz_key=f"ex-{eid}",
+                    )
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _dispatch_report_published_notify(conn, period_label: str, *, report_kind: str = "周报") -> None:
+        if _report_notify_store is None or not _hc_is_enabled():
+            return
+        try:
+            active_rules = _report_notify_store.active_rules_for_trigger("report_published")
+            if not active_rules:
                 return
-            ex_d = dict(ex_row)
-            st_row = conn.execute(
-                "SELECT supervisor, supervisor_phone FROM stores WHERE name=? OR code=? LIMIT 1",
-                (ex_d.get("store_name") or "", ex_d.get("store_code") or ""),
-            ).fetchone()
-            recips = []
-            if st_row and st_row["supervisor_phone"]:
-                recips.append({
-                    "name": st_row["supervisor"] or ex_d.get("requested_by") or "督导",
-                    "phone": st_row["supervisor_phone"],
-                    "role": "applicant" if trigger_type == "exemption_reviewed" else "supervisor",
-                })
-                recips.append({
-                    "name": st_row["supervisor"] or "督导",
-                    "phone": st_row["supervisor_phone"],
-                    "role": "supervisor",
-                })
+            recips = _resolve_report_recipients(conn, "report_published", None)
             ctx = {
-                "申请类型": ex_mod.KIND_CN.get(ex_d.get("kind") or "", "指标申请"),
-                "申请人": ex_d.get("requested_by") or actor_name,
-                "区域": ex_d.get("region") or "",
-                "门店名称": ex_d.get("store_name") or "",
-                "指标名称": ex_mod.indicator_title(ex_d.get("indicator") or ""),
-                "业务单号": ex_d.get("vin") or str(first_id),
-                "申请原因": ex_d.get("reason") or "",
-                "审批结果": decision_label or ex_mod.STATUS_CN.get(ex_d.get("status") or "", ""),
-                "审批意见": review_note or ex_d.get("review_comment") or "无附加说明",
+                "报表周期": str(period_label or ""),
+                "指标名称": report_kind,
             }
             for rule in active_rules:
-                _hc_dispatch_rule(_report_notify_store, rule, context=ctx, recipients=recips, biz_key=f"ex-{first_id}")
+                rk = str((rule.get("trigger_params") or {}).get("report_kind") or "").strip()
+                if rk and "日报" in rk and "周报" not in rk and report_kind == "周报":
+                    continue
+                if rk and "周报" in rk and "日报" not in rk and report_kind == "日报":
+                    continue
+                _hc_dispatch_rule(
+                    _report_notify_store,
+                    rule,
+                    context=ctx,
+                    recipients=recips,
+                    biz_key=f"rpt-{report_kind}-{period_label}",
+                )
         except Exception:  # noqa: BLE001
             pass
 
@@ -1834,7 +1973,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def report_notifications_page(request: Request, conn=Depends(get_conn), user=Depends(login_required)):
         if _report_notify_store is None:
             raise HTTPException(503, "通知管理组件未加载")
-        panel_html = _hc_render_panel(_report_notify_store, can_edit=_can_edit_report_notify(user))
+        panel_html = _hc_render_panel(
+            _report_notify_store,
+            can_edit=_can_edit_report_notify(user),
+            default_test_phone=_norm_mobile(user.username),
+        )
         return page(request, "notifications.html", conn, user, panel_html=panel_html)
 
     @app.get("/notifications/heroclaw")
@@ -1846,10 +1989,25 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def report_notifications_cfg(user=Depends(login_required)):
         if _report_notify_store is None:
             raise HTTPException(503, "通知管理组件未加载")
-        return JSONResponse(_hc_build_cfg(_report_notify_store, can_edit=_can_edit_report_notify(user)))
+        return JSONResponse(
+            _hc_build_cfg(
+                _report_notify_store,
+                can_edit=_can_edit_report_notify(user),
+                default_test_phone=_norm_mobile(user.username),
+            )
+        )
+
+    def _audit_report_notify(actor: str, action: str, detail: str, ip: str) -> None:
+        conn = connect(path)
+        try:
+            service.audit(conn, actor, action, detail, ip)
+        finally:
+            conn.close()
 
     @app.post("/api/notifications/rules")
     async def report_notifications_save(request: Request, user=Depends(login_required)):
+        if _report_notify_store is None:
+            raise HTTPException(503, "通知管理组件未加载")
         payload = await request.json()
         st, body = _hc_save_rule(
             _report_notify_store,
@@ -1857,10 +2015,15 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             can_edit=_can_edit_report_notify(user),
             actor=user.display_name or user.username,
         )
+        if st == 200 and body.get("ok"):
+            r = body.get("rule") or {}
+            _audit_report_notify(user.username, "notify.save", f"{r.get('id', '')} {r.get('name', '')} ({r.get('delivery_mode', '')})".strip(), client_ip(request))
         return JSONResponse(body, status_code=st)
 
     @app.post("/api/notifications/rules/{rule_id}/toggle")
     async def report_notifications_toggle(rule_id: str, request: Request, user=Depends(login_required)):
+        if _report_notify_store is None:
+            raise HTTPException(503, "通知管理组件未加载")
         try:
             payload = await request.json()
         except Exception:  # noqa: BLE001
@@ -1872,20 +2035,30 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             can_edit=_can_edit_report_notify(user),
             actor=user.display_name or user.username,
         )
+        if st == 200 and body.get("ok"):
+            r = body.get("rule") or {}
+            state_lbl = "启用" if r.get("enabled") else "停用"
+            _audit_report_notify(user.username, "notify.toggle", f"{rule_id} -> {state_lbl}", client_ip(request))
         return JSONResponse(body, status_code=st)
 
     @app.post("/api/notifications/rules/{rule_id}/delete")
-    def report_notifications_delete(rule_id: str, user=Depends(login_required)):
+    def report_notifications_delete(rule_id: str, request: Request, user=Depends(login_required)):
+        if _report_notify_store is None:
+            raise HTTPException(503, "通知管理组件未加载")
         st, body = _hc_del_rule(
             _report_notify_store,
             rule_id,
             can_edit=_can_edit_report_notify(user),
             actor=user.display_name or user.username,
         )
+        if st == 200 and body.get("ok"):
+            _audit_report_notify(user.username, "notify.delete", f"{rule_id} ({body.get('action', '')})", client_ip(request))
         return JSONResponse(body, status_code=st)
 
     @app.post("/api/notifications/test")
     async def report_notifications_test(request: Request, user=Depends(login_required)):
+        if _report_notify_store is None:
+            raise HTTPException(503, "通知管理组件未加载")
         payload = await request.json()
         st, body = _hc_test_rule(
             _report_notify_store,
@@ -1893,6 +2066,10 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             can_edit=_can_edit_report_notify(user),
             actor=user.display_name or user.username,
         )
+        if st == 200 and body.get("ok"):
+            rid = str((payload or {}).get("rule_id") or "")
+            mode_lbl = "演练" if body.get("dry_run") else "测试发送"
+            _audit_report_notify(user.username, "notify.test", f"{rid} ({mode_lbl})", client_ip(request))
         return JSONResponse(body, status_code=st)
 
     return app

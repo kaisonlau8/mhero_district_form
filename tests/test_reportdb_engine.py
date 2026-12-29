@@ -263,12 +263,11 @@ def test_pipeline_reportdb_engine_dry_run_with_stub_sender(pipe_root, monkeypatc
     rpt = root / "output" / "区域各指标情况一览1009.xlsx" if False else __import__("pathlib").Path(res["report"])
     assert rpt.is_file() and re.fullmatch(r"区域各指标情况一览\d{4}(_\d{6})?\.xlsx", rpt.name) and rpt.parent == root / "output"
     assert res["reportdb"]["ok"] and res["reportdb"]["rows"]["first-service"] == 2488
-    # 卡片与旧路径同一个生成函数、同样的字段
+    # 卡片经 HeroClaw 统一通知规则渲染（保留下载按钮与文件名）
     card = sent["webhook"][0]["card"]
     assert card["header"]["title"]["content"] == "区域报表已生成"
     body = card["elements"][0]["text"]["content"]
-    assert f"**文件**：{rpt.name}" in body and "**状态**：ok" in body and card["elements"][1]["actions"][0]["text"]["content"] == "下载报表"
-    assert sent["webhook"][0] == feishu_webhook.build_pipeline_card(res)
+    assert f"**文件**：{rpt.name}" in body and ("**状态**：已完成" in body or "**状态**：ok" in body) and card["elements"][1]["actions"][0]["text"]["content"] == "下载报表"
     assert sent["im"] == [res["report"]] and res["feishu"]["ok"] is True
     manifest = json.loads((root / "output" / "pipeline_manifest.json").read_text(encoding="utf-8"))
     assert manifest["engine"] == "reportdb"

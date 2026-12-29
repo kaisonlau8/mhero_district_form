@@ -318,22 +318,11 @@ def _in_hard_quiet() -> bool:
 
 def send_alert(text: str) -> dict:
     try:
-        from feishu_webhook import post_webhook
+        from feishu_webhook import notify_dms_session_alert
 
-        res = post_webhook(
-            {
-                "msg_type": "interactive",
-                "card": {
-                    "header": {
-                        "template": "red",
-                        "title": {"tag": "plain_text", "content": "DMS 自动补登录失败"},
-                    },
-                    "elements": [{"tag": "div", "text": {"tag": "lark_md", "content": text}}],
-                },
-            }
-        )
+        res = notify_dms_session_alert(text)
         log(f"alert sent: {str(res)[:160]}")
-        return {"ok": True, "result": res}
+        return {"ok": bool(res.get("ok", True)), "result": res}
     except Exception as exc:
         log(f"alert error: {exc}")
         return {"ok": False, "error": str(exc)}

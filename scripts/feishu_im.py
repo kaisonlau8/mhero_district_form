@@ -131,14 +131,67 @@ def resolve_phone_to_open_id(phone: str) -> str:
     return open_id
 
 
-def send_card_message(open_id: str, card: dict, *, recipient_name: str = "", scene: str = "售后业务数据同步通知") -> dict:
+def send_text_message(
+    open_id: str = "",
+    text: str = "",
+    *,
+    phone: str = "",
+    recipient_name: str = "",
+    recipient_role: str = "national",
+    scene: str = "售后业务数据同步通知",
+    rule_id: str = "",
+    title: str = "",
+) -> dict:
+    if HeroClawClient is not None and is_heroclaw_enabled():
+        res = HeroClawClient("district").send_text(
+            open_id,
+            text,
+            phone=phone,
+            scene=scene,
+            rule_id=rule_id,
+            title=title,
+            recipient_name=recipient_name,
+            recipient_role=recipient_role,
+        )
+        if not res.get("notify_ok", res.get("ok")):
+            raise RuntimeError(res.get("error") or "HeroClaw 发送文本失败")
+        return res.get("notify_result") or {"message_id": res.get("message_id", "")}
+    if not open_id:
+        raise RuntimeError("缺少接收人 open_id")
+    data = _json_request(
+        "POST",
+        f"{BASE_URL}/im/v1/messages?receive_id_type=open_id",
+        headers=_auth_headers(),
+        payload={
+            "receive_id": open_id,
+            "msg_type": "text",
+            "content": json.dumps({"text": text}, ensure_ascii=False),
+        },
+    )
+    return data.get("data") or {}
+
+
+def send_card_message(
+    open_id: str,
+    card: dict,
+    *,
+    phone: str = "",
+    recipient_name: str = "",
+    recipient_role: str = "national",
+    scene: str = "售后业务数据同步通知",
+    rule_id: str = "",
+    title: str = "",
+) -> dict:
     if HeroClawClient is not None and is_heroclaw_enabled():
         res = HeroClawClient("district").send_card(
             open_id,
             card,
+            phone=phone,
             scene=scene,
+            rule_id=rule_id,
+            title=title,
             recipient_name=recipient_name,
-            recipient_role="national",
+            recipient_role=recipient_role,
         )
         if not res.get("notify_ok"):
             raise RuntimeError(res.get("error") or "HeroClaw 发送卡片失败")
@@ -156,14 +209,23 @@ def send_card_message(open_id: str, card: dict, *, recipient_name: str = "", sce
     return data.get("data") or {}
 
 
-def send_file_message(open_id: str, file_path: str, *, recipient_name: str = "", scene: str = "区域指标日报附件") -> dict:
+def send_file_message(
+    open_id: str,
+    file_path: str,
+    *,
+    recipient_name: str = "",
+    recipient_role: str = "national",
+    scene: str = "区域指标日报附件",
+    rule_id: str = "",
+) -> dict:
     if HeroClawClient is not None and is_heroclaw_enabled():
         res = HeroClawClient("district").send_file(
             open_id,
             file_path,
             scene=scene,
+            rule_id=rule_id,
             recipient_name=recipient_name,
-            recipient_role="national",
+            recipient_role=recipient_role,
         )
         if not res.get("notify_ok"):
             raise RuntimeError(res.get("error") or "HeroClaw 发送附件失败")

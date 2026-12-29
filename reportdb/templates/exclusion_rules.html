@@ -3,7 +3,7 @@
 <header class="ant-page-header">
   <div class="ant-page-header-heading">
     <h1>剔除规则</h1>
-    <div class="ant-page-header-sub">命中的行：分子、分母都不计算（如出口车）</div>
+    <div class="ant-page-header-sub">用于指标统计口径的数据剔除：命中的车辆不计入对应指标分子与分母（如出口车），不影响消息提醒</div>
     <div class="ant-page-header-meta">预览基于最新快照 {{ snap or '（无）' }}</div>
   </div>
   <div class="ant-page-header-actions">{% set xl_url = "/export/admin/exclusion-rules.xlsx" %}{% set xl_fixed = false %}{% include "_export_btn.html" %}</div>
@@ -14,7 +14,7 @@
 
 <div class="ant-card">
   <div class="ant-card-body">
-  <details class="hint"><summary>说明</summary><p class="muted">规则 = 某数据集的某一列「等于/包含」某个值（不分大小写），对所有快照生效；添加、停用、删除都会重算全部快照。剔除优先于修正结果。督导申请、管理员批准的「剔除」按整辆车（VIN）对所有指标生效（见修正结果 / 剔除审批），不在这里。预览基于最新快照 {{ snap or '（无）' }}。</p></details>
+  <details class="hint"><summary>说明</summary><p class="muted">规则 = 某数据集的某一列「等于/包含」某个值（不分大小写），对所有快照生效；添加、停用、删除都会重算全部快照。剔除优先于修正结果。督导申请、管理员批准的「剔除」按整辆车（VIN）对所有指标生效（见修正结果 / 剔除审批），不在这里。本页仅管理指标统计剔除口径，飞书通知与待办规则请在<a href="/notifications">通知管理</a>中配置。预览基于最新快照 {{ snap or '（无）' }}。</p></details>
   {% include "_region_bar.html" %}{% if region %}<p class="muted" style="margin:6px 0 0">已按区域「{{ region }}」筛选：「主要门店」只列该区域的门店（规则本身对全部区域生效）。</p>{% endif %}
   </div>
 </div>

@@ -155,8 +155,7 @@
           <a href="/admin/exemptions" class="{{ 'cur' if P.startswith('/admin/exemptions') }}">修正结果 / 剔除审批{% if pending_exemptions %}<span class="badge-n">{{ pending_exemptions }}</span>{% endif %}</a>
           {% if is_global_admin %}<a href="/admin/users" class="{{ 'cur' if P.startswith('/admin/users') }}">用户管理</a><a href="https://oa-m-hero.41box.com/admin/accounts" id="hub-accounts-link">账号管理（新增账号 / 开通系统 / 角色）</a>{% endif %}<hr>
           <a href="/settings/spare-parts" class="{{ 'cur' if P.startswith('/settings/spare') }}">备件名单设置</a>
-          <a href="/settings/exclusion-rules" class="{{ 'cur' if P.startswith('/settings/excl') }}">剔除规则</a>
-          <a href="/notifications" class="{{ 'cur' if P.startswith('/notifications') }}">通知管理</a></div></div>{% endif %}
+          <a href="/settings/exclusion-rules" class="{{ 'cur' if P.startswith('/settings/excl') }}">剔除规则</a></div></div>{% endif %}
       <div class="mi {{ 'on' if P.startswith('/notifications') }}"><a href="/notifications">通知管理</a></div>
       <span class="sp"></span>
       {% if user %}<div class="mi right {{ 'on' if P.startswith('/account') }}"><button type="button" aria-haspopup="true" aria-expanded="false"><svg class="ai" aria-hidden="true"><use href="#i-user"/></svg>{{ user.display_name }}<svg class="ai dd-caret" aria-hidden="true"><use href="#i-caret-down"/></svg></button>

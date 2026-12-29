@@ -68,6 +68,10 @@ from dms_hub import (  # noqa: E402
     sync_dataset,
 )
 from excel_download import send_xlsx_file  # noqa: E402
+from feishu_webhook import (  # noqa: E402
+    get_district_notify_summary,
+    set_district_sync_completed_enabled,
+)
 from time_utils import beijing_iso, beijing_strftime, ensure_beijing_tz  # noqa: E402
 
 ensure_beijing_tz()
@@ -671,9 +675,7 @@ def _run_pipeline_job(
     ]
     if skip_crawl:
         cmd.append("--skip-crawl")
-    if notify_feishu:
-        cmd.append("--notify")
-    else:
+    if not notify_feishu:
         cmd.append("--skip-notify")
 
     global _pipeline_seq
@@ -846,11 +848,18 @@ def healthz():
 def contacts_page():
     from directory_sync import national_rows_for_page
 
-    return render_template("contacts.html", national_list=national_rows_for_page())
+    return render_template(
+        "contacts.html",
+        national_list=national_rows_for_page(),
+        can_edit=_district_can_edit_notify(),
+        notify_summary=_current_notify_summary(),
+    )
 
 
 @app.post("/contacts/national/add")
 def contacts_national_add():
+    if not _district_can_edit_notify():
+        return jsonify({"error": "当前账号无权修改全国收件人"}), 403
     from directory_sync import load_national_recipients, save_national_recipients
 
     name = str(request.form.get("name") or "").strip()
@@ -868,6 +877,8 @@ def contacts_national_add():
 
 @app.post("/contacts/national/delete")
 def contacts_national_delete():
+    if not _district_can_edit_notify():
+        return jsonify({"error": "当前账号无权修改全国收件人"}), 403
     from directory_sync import load_national_recipients, save_national_recipients
 
     name = str(request.form.get("name") or "").strip()
@@ -881,9 +892,14 @@ def contacts_national_delete():
     return redirect(url_for("contacts_page"))
 
 
+def _current_notify_summary() -> dict[str, Any]:
+    return get_district_notify_summary(store=_district_notify_store)
+
+
 @app.get("/")
 def index():
     settings = load_settings()
+    notify_summary = _current_notify_summary()
     ok, state = _browser_ok()
     if ok and state.get("port"):
         _ensure_keepalive_process(allow_launch_browser=False)
@@ -899,7 +915,9 @@ def index():
         catalog_items=catalog["items"],
         year=int(settings["year"]),
         quarter=int(settings["quarter"]),
-        notify_feishu=bool(settings.get("notify_feishu", True)),
+        notify_feishu=bool(notify_summary["sync_completed_enabled"]),
+        notify_summary=notify_summary,
+        can_edit=_district_can_edit_notify(),
         latest_report=_latest_report(),
         engine_reportdb=_engine_reportdb(),
     )
@@ -912,6 +930,9 @@ def api_status():
         _ensure_keepalive_process(allow_launch_browser=False)
     keepalive_info = _get_keepalive_info(state)
     catalog = load_catalog(plugin_root=PLUGIN_ROOT, dashboard_only=True)
+    notify_summary = _current_notify_summary()
+    settings = load_settings()
+    settings["notify_feishu"] = bool(notify_summary["sync_completed_enabled"])
     with _pipeline_lock:
         pipeline = dict(_pipeline_state)
     latest_rep = _latest_report()
@@ -928,7 +949,8 @@ def api_status():
             "available_browsers": _detect_available_browsers(),
             "keepalive_running": keepalive_info["running"],
             "keepalive_info": keepalive_info,
-            "settings": load_settings(),
+            "settings": settings,
+            "notify_summary": notify_summary,
             "pipeline": pipeline,
             "catalog": catalog,
             "latest_report": Path(latest_rep).name if latest_rep else "",
@@ -1039,19 +1061,32 @@ def api_browser_disconnect():
 
 @app.post("/api/settings")
 def api_settings():
+    if not _district_can_edit_notify():
+        return jsonify({"error": "当前账号无权修改配置"}), 403
     data = request.get_json(force=True, silent=True) or {}
     year = int(data.get("year") or 0)
     quarter = int(data.get("quarter") or 0)
     if year < 2020 or quarter not in {1, 2, 3, 4}:
         return jsonify({"error": "年份/季度无效"}), 400
     notify = _parse_notify_flag(data, default=None)
-    save_settings(year, quarter, notify_feishu=notify)
+    if notify is not None:
+        set_district_sync_completed_enabled(
+            bool(notify),
+            actor=_district_notify_actor(),
+            store=_district_notify_store,
+        )
+        save_settings(year, quarter, notify_feishu=bool(notify))
+    else:
+        save_settings(year, quarter)
+    notify_summary = _current_notify_summary()
     settings = load_settings()
-    notify_text = "推送" if settings.get("notify_feishu") else "不推送"
+    settings["notify_feishu"] = bool(notify_summary["sync_completed_enabled"])
+    notify_text = "开启" if settings["notify_feishu"] else "关闭"
     return jsonify(
         {
-            "message": f"已保存 {year} Q{quarter}，飞书{notify_text}",
+            "message": f"已保存报表周期 {year} Q{quarter}（日报飞书推送：{notify_text}）",
             "settings": settings,
+            "notify_summary": notify_summary,
         }
     )
 
@@ -1136,20 +1171,22 @@ def api_pipeline_run():
             return jsonify({"error": "任务正在运行中"}), 409
 
     settings = load_settings()
+    notify_summary = _current_notify_summary()
+    rule_enabled = bool(notify_summary["sync_completed_enabled"])
     year = int(data.get("year") or settings["year"])
     quarter = int(data.get("quarter") or settings["quarter"])
-    notify = _parse_notify_flag(data, default=bool(settings.get("notify_feishu", True)))
-    if notify is None:
-        notify = bool(settings.get("notify_feishu", True))
+    requested_notify = _parse_notify_flag(data, default=rule_enabled)
+    notify = bool(rule_enabled and (requested_notify if requested_notify is not None else True))
 
     if data.get("save_settings", True):
-        save_settings(year, quarter, notify_feishu=notify)
+        # 仅保存报表周期，不覆盖「通知管理」中的长期推送规则
+        save_settings(year, quarter)
 
     skip_crawl = bool(data.get("skip_crawl"))
     threading.Thread(
         target=_run_pipeline_job,
         args=(year, quarter, skip_crawl),
-        kwargs={"notify_feishu": bool(notify)},
+        kwargs={"notify_feishu": notify},
         daemon=True,
     ).start()
     return jsonify(
@@ -1158,7 +1195,8 @@ def api_pipeline_run():
             "year": year,
             "quarter": quarter,
             "skip_crawl": skip_crawl,
-            "notify_feishu": bool(notify),
+            "notify_feishu": notify,
+            "notify_rule_enabled": rule_enabled,
         }
     )
 
@@ -1284,6 +1322,17 @@ def _district_notify_actor() -> str:
     return "管理员"
 
 
+def _render_district_notifications_page(panel_html: str) -> str:
+    from directory_sync import national_rows_for_page
+
+    return render_template(
+        "notifications.html",
+        panel_html=panel_html,
+        national_list=national_rows_for_page(),
+        can_edit=_district_can_edit_notify(),
+    )
+
+
 try:
     from mhero_auth.heroclaw import NotifyConfigStore as _HCNotifyStore
     from mhero_auth.notify_ui import register_flask_notify_routes as _hc_register_routes
@@ -1295,7 +1344,7 @@ try:
     _hc_register_routes(
         app,
         _district_notify_store,
-        render_page=lambda panel_html: render_template("notifications.html", panel_html=panel_html),
+        render_page=_render_district_notifications_page,
         can_edit_fn=_district_can_edit_notify,
         actor_fn=_district_notify_actor,
     )
