@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-  <title>{% block title %}区域报表自动化{% endblock %}</title>
+  <title>{% block title %}DMS 数据同步控制台{% endblock %}</title>
   <link rel="icon" href="/static/brand/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="16x16" href="/static/brand/icon-16.png">
   <link rel="icon" type="image/png" sizes="32x32" href="/static/brand/icon-32.png">
@@ -16,14 +16,11 @@
       --turquoise: var(--color-state-success-text);
       --card-bg: var(--color-background-primary-default);
     }
-    /* 顶栏用设计系统钩子（.topbar/.in/.menu/.mi）：桌面水平菜单；<=860px cards.js 自动
-       插入汉堡并把 .menu 收成右侧抽屉（开合/遮罩/Escape/点链接关闭/锁滚动均由 cards.js 驱动）。
-       移动端顶栏高度/固定定位/安全区/汉堡尺寸全部交给设计系统，不再在页面里写 56px。 */
     .nav { border-bottom-color: var(--color-separator-border); }
     @media (min-width: 861px) {
       .nav { position: sticky; top: 0; z-index: var(--ant-z-topbar); }
     }
-    .nav .in { max-width: 960px; margin: 0 auto; padding: 0 16px; display: flex; align-items: center; gap: 12px; min-height: 56px; }
+    .nav .in { max-width: 980px; margin: 0 auto; padding: 0 16px; display: flex; align-items: center; gap: 12px; min-height: 56px; }
     .nav h1 { font: var(--type-headline); display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
     .nav .brand-logo { height: 28px; width: auto; display: block; }
     .menu { display: flex; align-items: center; gap: 4px; min-width: 0; }
@@ -33,7 +30,6 @@
     }
     .nav .menu a.cur { color: var(--color-button-ghost-foreground); background: var(--color-pill-tab-blue-selected-background); font-weight: 600; }
     .nav-meta { margin-left: auto; color: var(--gray); font-size: 13px; white-space: nowrap; }
-    /* 汉堡按钮由 cards.js 自动插入，尺寸/位置/层级走设计系统 4.6。 */
     @media (max-width: 860px) {
       .nav .in { padding: 0 16px; height: 100%; min-height: 0; }
       .nav h1 { font-size: 16px; gap: 6px; min-width: 0; }
@@ -51,7 +47,7 @@
       }
       body:has(.nav.open) { overflow: hidden; }
     }
-    .container { max-width: 960px; margin: 24px auto; padding: 0 16px; }
+    .container { max-width: 980px; margin: 24px auto; padding: 0 16px; }
     .card { padding: 20px; }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 16px; margin-bottom: 16px; }
     .stat { padding: 16px; }
@@ -59,15 +55,17 @@
     .stat .label { font: var(--type-body-2); }
     .field { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
     .field label { font-size: 14px; min-width: 72px; color: var(--text); }
-    .field input[type="number"], .field select, .field input[type="file"], .actions input[type="file"] {
-      padding: 4px 12px; height: 36px; border: 1px solid var(--color-border-button-default);
+    .field input[type="number"], .field input[type="file"], .actions input[type="file"] {
+      padding: 7px 12px; height: 36px; line-height: 20px; border: 1px solid var(--color-border-button-default);
       border-radius: var(--radius-2lg); font: var(--type-body); background: var(--card-bg);
     }
     .check { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; min-height: 36px; }
     .check input { width: 16px; height: 16px; margin: 0; accent-color: var(--color-accent-600); }
     .muted { color: var(--gray); font-size: 13px; }
+    .badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 6px; font-size: 12px; font-weight: 500; }
     .badge-red { background: var(--color-status-rose-background); color: var(--color-status-rose-text); }
     .badge-green { background: var(--color-status-lime-background); color: var(--color-status-lime-text); }
+    .badge-orange { background: var(--color-status-yellow-background); color: var(--color-status-yellow-text); }
     th, td { padding: 8px 10px; vertical-align: middle; }
     .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
     pre.log {
@@ -81,7 +79,7 @@
     .field .check { flex: 1 1 220px; min-width: 0; }
     .check input { flex: none; }
     @media (max-width: 768px) {
-      .btn, .field input:not([type="checkbox"]), .field select { min-height: 44px; }
+      .btn, .field input:not([type="checkbox"]) { min-height: 44px; }
       .actions > input[type="file"] { width: 100%; }
     }
     footer { text-align: center; padding: 16px; color: var(--gray); font-size: 13px; }
@@ -92,18 +90,17 @@
 <body>
   {{ ds_sprite()|safe }}
   <header class="nav topbar" id="topbar"><div class="in">
-    <h1><img class="brand-logo" src="/static/brand/logo-blue.png" srcset="/static/brand/logo-blue@2x.png 2x" alt="猛士" height="28"><span class="nav-title-text">区域报表自动化</span></h1>
+    <h1><img class="brand-logo" src="/static/brand/logo-blue.png" srcset="/static/brand/logo-blue@2x.png 2x" alt="猛士" height="28"><span class="nav-title-text">DMS 数据同步控制台</span></h1>
     <nav class="menu" id="mainmenu" aria-label="主导航">
       <a href="/" class="{{ 'cur' if request.path == '/' }}" {% if request.path == '/' %}aria-current="page"{% endif %}>控制台</a>
       <a href="/contacts" class="{{ 'cur' if request.path.startswith('/contacts') }}" {% if request.path.startswith('/contacts') %}aria-current="page"{% endif %}>联系人</a>
     </nav>
-    <span class="nav-meta">每日 08:30 自动执行</span>
+    <span class="nav-meta">08:30 / 09:50 / 16:50 定时同步</span>
   </div></header>
   <div class="container"{% if request.path != '/' %} data-ds-back="/" data-ds-back-label="首页"{% endif %}>
     {% block content %}{% endblock %}
   </div>
   <footer>猛士科技 · 交付服务部 · 服务运营 · 刘明轩开发</footer>
-  {# 统一移动端导航：cards.js 在 <=860px 给 .topbar 自动插汉堡并驱动抽屉（打开菜单/关闭菜单） #}
   <script>{{ ds_cards()|safe }}</script>
   <script>{{ ds_feedback()|safe }}</script>
 </body>

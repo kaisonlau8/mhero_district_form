@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Lightweight console for district-form automation (year/quarter + pipeline)."""
+"""DMS 数据同步控制台（端口 9003）—— 统一托管 DMS 登录会话、会话保活、数据同步与数据中台接口。"""
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -13,28 +14,61 @@ import time
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
-from flask import Flask, jsonify, redirect, render_template, request, url_for
+from flask import Flask, jsonify, redirect, render_template, request, send_from_directory, url_for
 from werkzeug.utils import secure_filename
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 PLUGIN_ROOT = SCRIPT_DIR.parent
-sys.path.insert(0, str(SCRIPT_DIR))
-sys.path.insert(0, str(PLUGIN_ROOT))
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+if str(PLUGIN_ROOT) not in sys.path:
+    sys.path.insert(0, str(PLUGIN_ROOT))
 load_dotenv(PLUGIN_ROOT / ".env")
 
 from crawl_district_reports import load_settings, save_settings  # noqa: E402
 from dfmc_browser_utils import (  # noqa: E402
+    DEFAULT_BROWSER_CANDIDATES,
+    DEFAULT_BROWSER_NAME,
+    DEFAULT_TARGET_URL,
+    browser_label,
+    build_shared_chromium_command,
+    cdp_is_ready,
+    collect_page_hints,
+    detect_browser,
+    dms_page_alive,
+    ensure_dms_tab,
+    find_free_port,
+    get_browser_profile_dir,
     get_default_state_file,
+    get_keepalive_log_path,
+    get_runtime_dir,
     get_session_home,
+    is_cdp_browser_command,
+    launch_shared_cdp_browser,
     load_session_monitor,
     observe_dms_session,
     process_is_running,
     read_browser_state,
+    recover_browser_state,
+    resolve_executable_from_command,
+    rotate_keepalive_log,
+    write_browser_state,
+)
+from dms_hub import (  # noqa: E402
+    DATASET_SPECS,
+    acquire_hub_sync_lock,
+    get_dataset_xlsx_path,
+    get_dms_data_dir,
+    load_catalog,
+    publish_from_district_download,
+    read_dataset_json,
+    sync_dataset,
 )
 from excel_download import send_xlsx_file  # noqa: E402
-from time_utils import beijing_strftime, ensure_beijing_tz  # noqa: E402
+from time_utils import beijing_iso, beijing_strftime, ensure_beijing_tz  # noqa: E402
 
 ensure_beijing_tz()
 
@@ -44,8 +78,6 @@ app = Flask(
     static_folder=str(PLUGIN_ROOT / "static"),
 )
 
-# --- 设计系统资源（与 reportdb 同源的 ds 副本，design-system/sync.sh 同步）：
-#     cards.js 提供统一移动端导航（<=860px 自动汉堡 + 右侧抽屉开合/遮罩/Escape/链接关闭） ---
 _DS_DIR = PLUGIN_ROOT / "reportdb" / "assets" / "ds"
 _ds_cache: dict[str, str] = {}
 
@@ -61,68 +93,452 @@ app.jinja_env.globals["ds_css"] = lambda: _ds_asset("antd-lite.css")
 app.jinja_env.globals["ds_sprite"] = lambda: _ds_asset("sprite.svg")
 app.jinja_env.globals["ds_feedback"] = lambda: _ds_asset("feedback.js")
 
-# --- m-hero SSO (Casdoor): inert unless MHERO_AUTH[_DISTRICT]=audit|on is set (see docs/SSO_CASDOOR.md) ---
-from mhero_auth.flask_adapter import init_app as _mhero_auth_init
-_mhero_auth_init(app, "district", default_mode="off", public_get_paths=["/static/brand/*"])   # everything (incl. /api/report/latest) requires login; no public paths
+from mhero_auth.flask_adapter import init_app as _mhero_auth_init  # noqa: E402
+
+_mhero_auth_init(
+    app,
+    "district",
+    default_mode="off",
+    public_get_paths=["/healthz", "/static/brand/*", "/favicon.ico"],
+)
+
 DEFAULT_TEMPLATE_PATH = PLUGIN_ROOT / "app" / "assets" / "report_template.xlsx"
 TEMPLATE_BACKUP_DIR = PLUGIN_ROOT / "app" / "assets" / "template_backups"
 
 _pipeline_lock = threading.Lock()
-_pipeline_state = {
+_pipeline_state: dict[str, Any] = {
     "running": False,
+    "dataset": "",
+    "label": "",
     "started_at": "",
     "finished_at": "",
     "status": "idle",
-    "log": "",
+    "summary": "",
     "result": {},
 }
 
+_keepalive_watchdog_state: dict[str, Any] = {
+    "thread": None,
+    "stop": False,
+}
 
-# --- 报表引擎（MHERO_REPORT_ENGINE=reportdb）：Excel 模板管理下线；旧代码保留，仅在默认 excel 引擎下可达 ---
+_SYNC_LABELS = {
+    "all": "全部业务数据",
+    "district_reports": "区域日报与售后源表",
+    "maintenance_reminders": "保养提醒任务",
+    "accident_repair_orders": "事故维修工单",
+}
+
+
+def _python_bin() -> Path:
+    if sys.prefix != getattr(sys, "base_prefix", sys.prefix):
+        return Path(sys.executable)
+    venv_py = PLUGIN_ROOT / ".venv" / "bin" / "python"
+    return venv_py if venv_py.exists() else Path(sys.executable)
+
+
 def _engine_reportdb() -> bool:
     return os.getenv("MHERO_REPORT_ENGINE", "excel").strip().lower() == "reportdb"
 
 
 _TEMPLATE_RETIRED = ({"error": "Excel 模板管理已下线：报表由系统统一计算并导出，请前往「日报导出」页面查看"}, 410)
-# --- /engine ---
 
 
-def _browser_ok() -> tuple[bool, dict]:
+def _watchdog_disabled() -> bool:
+    return bool(app.testing) or (os.getenv("DMS_DISABLE_KEEPALIVE_WATCHDOG") or "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+# ------------------------------------------------------------------ DMS 会话与保活管理
+def _runtime_dir() -> Path:
+    return get_runtime_dir(PLUGIN_ROOT)
+
+
+def _browser_profile_dir() -> Path:
+    return get_browser_profile_dir(PLUGIN_ROOT)
+
+
+def _find_existing_browser() -> dict[str, Any] | None:
+    profile_dir = str(_browser_profile_dir())
+    try:
+        result = subprocess.run(
+            ["ps", "-eo", "pid,args"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        for line in result.stdout.strip().split("\n"):
+            line = line.strip()
+            if profile_dir not in line or not is_cdp_browser_command(line):
+                continue
+            parts = line.split(None, 1)
+            new_pid = int(parts[0])
+            cmd = parts[1] if len(parts) > 1 else ""
+            new_port = 0
+            for arg in cmd.split():
+                if arg.startswith("--remote-debugging-port="):
+                    new_port = int(arg.split("=")[1])
+                    break
+            if new_port and cdp_is_ready(new_port):
+                return {
+                    "pid": new_pid,
+                    "port": new_port,
+                    "browserExecutable": resolve_executable_from_command(cmd),
+                    "browserProfileDir": profile_dir,
+                    "targetUrl": DEFAULT_TARGET_URL,
+                    "startedAt": "",
+                }
+    except Exception:
+        pass
+    return None
+
+
+def _load_browser_state() -> dict[str, Any] | None:
     state_file = get_default_state_file(PLUGIN_ROOT)
     if not state_file.exists():
-        return False, {}
+        return _find_existing_browser()
     try:
         state = read_browser_state(state_file)
     except Exception:
+        return _find_existing_browser()
+
+    pid = int(state.get("pid") or 0)
+    port = int(state.get("port") or 0)
+    if pid and process_is_running(pid) and port and cdp_is_ready(port):
+        return state
+
+    recovered = _find_existing_browser()
+    if recovered:
+        write_browser_state(state_file, recovered)
+        return recovered
+
+    rec_port = recover_browser_state(state_file, PLUGIN_ROOT)
+    if rec_port and state_file.exists():
+        try:
+            return read_browser_state(state_file)
+        except Exception:
+            pass
+    return state
+
+
+def _browser_ok() -> tuple[bool, dict[str, Any]]:
+    state = _load_browser_state()
+    if not state:
         return False, {}
     pid = int(state.get("pid") or 0)
     port = int(state.get("port") or 0)
-    ok = bool(pid and process_is_running(pid) and port)
-    return ok, state
+    if not (pid and process_is_running(pid) and port and cdp_is_ready(port)):
+        return False, state
+    return bool(dms_page_alive(port)), state
+
+
+def _detect_available_browsers() -> list[dict[str, Any]]:
+    env_path = os.environ.get("DFMC_DMS_BROWSER_EXECUTABLE")
+    env_default = bool(env_path and Path(env_path).exists())
+    browsers: list[dict[str, Any]] = []
+    if env_default:
+        browsers.append(
+            {
+                "name": "custom",
+                "available": True,
+                "label": "内置浏览器",
+                "default": True,
+            }
+        )
+    for name, path in DEFAULT_BROWSER_CANDIDATES.items():
+        browsers.append(
+            {
+                "name": name,
+                "label": browser_label(name),
+                "available": Path(path).exists(),
+                "default": (not env_default) and name == DEFAULT_BROWSER_NAME,
+            }
+        )
+    return browsers
+
+
+def _load_keepalive_runtime() -> dict[str, Any]:
+    path = _runtime_dir() / "keepalive-state.json"
+    if path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return {}
+
+
+def _save_keepalive_runtime(data: dict[str, Any]) -> None:
+    path = _runtime_dir() / "keepalive-state.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _keepalive_process_running() -> bool:
+    state = _load_keepalive_runtime()
+    pid = int(state.get("pid") or 0)
+    if pid <= 0 or not process_is_running(pid):
+        return False
+    try:
+        result = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "stat=,command="],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+    except Exception:
+        return False
+    output = result.stdout.strip()
+    if not output:
+        return False
+    stat = output.split(None, 1)[0]
+    if "Z" in stat:
+        return False
+    return "keepalive_browser.py" in output
+
+
+def _coerce_epoch(value: Any) -> int:
+    if value in (None, "", 0):
+        return 0
+    if isinstance(value, (int, float)):
+        return int(value)
+    if isinstance(value, str):
+        try:
+            return int(value)
+        except ValueError:
+            try:
+                return int(datetime.fromisoformat(value).timestamp())
+            except ValueError:
+                return 0
+    return 0
+
+
+def _get_keepalive_info(browser: dict[str, Any] | None = None) -> dict[str, Any]:
+    state = _load_keepalive_runtime()
+    running = _keepalive_process_running()
+    now_ts = int(time.time())
+    next_refresh_at = _coerce_epoch(state.get("nextRefreshAt"))
+    interval = int(state.get("interval") or 300)
+    started_at = _coerce_epoch(state.get("startedAt"))
+    if running and not next_refresh_at and started_at:
+        next_refresh_at = started_at + interval
+    if browser is None:
+        browser = _load_browser_state() or {}
+    port = int(browser.get("port") or 0)
+    last_result = str(state.get("lastResult") or "")
+    session_hint = ""
+    if port and cdp_is_ready(port):
+        try:
+            session_hint = str(collect_page_hints(port).get("hint") or "")
+        except Exception:
+            session_hint = ""
+    monitor = load_session_monitor(PLUGIN_ROOT)
+    monitor_status = str((monitor.get("current") or {}).get("status") or "")
+    need_login = (
+        last_result == "need_login"
+        or session_hint in {"login", "sso"}
+        or monitor_status == "logged_out"
+    )
+    return {
+        "running": running,
+        "interval": interval,
+        "started_at_epoch": started_at,
+        "last_action_at_epoch": _coerce_epoch(state.get("lastActionAt")),
+        "next_refresh_at_epoch": next_refresh_at,
+        "seconds_left": max(next_refresh_at - now_ts, 0) if running and next_refresh_at else 0,
+        "last_result": last_result,
+        "cycle": int(state.get("cycle") or 0),
+        "session_hint": session_hint,
+        "need_login": need_login,
+        "session_monitor": monitor,
+    }
+
+
+def _prepare_shared_browser() -> dict[str, Any] | None:
+    browser = _load_browser_state()
+    port = int((browser or {}).get("port") or 0)
+    if port and cdp_is_ready(port):
+        ensure_dms_tab(port)
+        return browser
+    try:
+        return launch_shared_cdp_browser(PLUGIN_ROOT)
+    except Exception:
+        return browser or None
+
+
+def _stop_keepalive_process() -> None:
+    state = _load_keepalive_runtime()
+    pid = int(state.get("pid") or 0)
+    if pid > 0 and _keepalive_process_running():
+        try:
+            os.kill(pid, 15)
+        except OSError:
+            pass
+    path = _runtime_dir() / "keepalive-state.json"
+    path.unlink(missing_ok=True)
+
+
+def _ensure_keepalive_process(*, allow_launch_browser: bool = False) -> bool:
+    if _watchdog_disabled():
+        return False
+    browser = _prepare_shared_browser() if allow_launch_browser else _load_browser_state()
+    if not browser:
+        if allow_launch_browser:
+            _stop_keepalive_process()
+        return False
+
+    port = int(browser.get("port") or 0)
+    if not port or not cdp_is_ready(port):
+        if allow_launch_browser:
+            _stop_keepalive_process()
+        return False
+
+    if _keepalive_process_running():
+        return True
+
+    keepalive_script = SCRIPT_DIR / "keepalive_browser.py"
+    if not keepalive_script.is_file():
+        return False
+    python_bin = _python_bin()
+    log_path = get_keepalive_log_path(PLUGIN_ROOT)
+    rdir = _runtime_dir()
+
+    try:
+        now_ts = int(time.time())
+        interval = 300
+        rotate_keepalive_log(log_path)
+        with open(log_path, "a", encoding="utf-8") as log_fp:
+            proc = subprocess.Popen(
+                [
+                    str(python_bin),
+                    "-u",
+                    str(keepalive_script),
+                    "--state-file",
+                    str(get_default_state_file(PLUGIN_ROOT)),
+                    "--status-file",
+                    str(rdir / "keepalive-state.json"),
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=log_fp,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                env={**os.environ, "TZ": "Asia/Shanghai"},
+            )
+    except Exception:
+        return False
+
+    _save_keepalive_runtime(
+        {
+            "pid": proc.pid,
+            "interval": interval,
+            "startedAt": now_ts,
+            "lastResult": "starting",
+            "lastActionAt": 0,
+            "nextRefreshAt": now_ts + interval,
+        }
+    )
+    return True
+
+
+def _keepalive_watchdog_loop() -> None:
+    while not _keepalive_watchdog_state["stop"]:
+        try:
+            _ensure_keepalive_process(allow_launch_browser=True)
+        except Exception:
+            pass
+        try:
+            observe_dms_session(PLUGIN_ROOT, source="district-console")
+        except Exception:
+            pass
+        time.sleep(30)
+
+
+def _start_keepalive_watchdog() -> None:
+    if _watchdog_disabled():
+        return
+    thread = _keepalive_watchdog_state.get("thread")
+    if thread and thread.is_alive():
+        return
+    _keepalive_watchdog_state["stop"] = False
+    thread = threading.Thread(target=_keepalive_watchdog_loop, daemon=True)
+    _keepalive_watchdog_state["thread"] = thread
+    thread.start()
+
+
+# ------------------------------------------------------------------ 报表与日志展示辅助
+def _sanitize_ui_text(raw: str) -> str:
+    """将底层运行日志清洗为安全的中文业务提示，不暴露内部工程技术词。"""
+    if not raw:
+        return ""
+    text = str(raw)
+    text = re.sub(r"^\$\s+.*$", "", text, flags=re.MULTILINE)
+    for src, dst in (
+        ("Playwright", "浏览器"),
+        ("playwright", "浏览器"),
+        ("Chromium", "内置浏览器"),
+        ("chromium", "内置浏览器"),
+        ("Google Chrome for Testing", "内置浏览器"),
+        ("SQLite", "数据存储"),
+        ("sqlite3", "数据存储"),
+        ("sqlite", "数据存储"),
+        ("JSON", "结构化数据"),
+        (".json", ""),
+        ("爬虫", "同步程序"),
+        ("爬取", "同步"),
+        ("CDP port", "会话通道"),
+        ("CDP", "会话"),
+    ):
+        text = text.replace(src, dst)
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    return "\n".join(lines[-80:])
 
 
 def _latest_report() -> str:
-    """File served by /api/report/latest. reportdb engine: only the reportdb daily report (summary sheets, no detail);
-    excel engine: legacy behaviour. Logic in report_select.py."""
     from report_select import latest_report
 
     return latest_report(PLUGIN_ROOT / "output", os.getenv("MHERO_REPORT_ENGINE", "excel"))
 
 
-def _latest_manifest_text() -> str:
+def _latest_manifest_summary() -> str:
     path = PLUGIN_ROOT / "output" / "pipeline_manifest.json"
     if not path.exists():
         return ""
-    return path.read_text(encoding="utf-8")
+    try:
+        m = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(m, dict):
+            return ""
+        st = "已完成" if m.get("status") == "ok" else ("异常" if m.get("error") else str(m.get("status") or ""))
+        parts = []
+        if m.get("startedAt"):
+            parts.append(f"开始时间：{m['startedAt']}")
+        if m.get("finishedAt"):
+            parts.append(f"完成时间：{m['finishedAt']}")
+        if st:
+            parts.append(f"执行结果：{st}")
+        if m.get("year") and m.get("quarter"):
+            parts.append(f"报表周期：{m['year']} Q{m['quarter']}")
+        if m.get("report"):
+            parts.append(f"生成报表：{Path(str(m['report'])).name}")
+        if m.get("error"):
+            parts.append(f"异常说明：{_sanitize_ui_text(str(m['error']))}")
+        return "\n".join(parts)
+    except Exception:
+        return ""
 
 
 def _template_meta_path() -> Path:
     return DEFAULT_TEMPLATE_PATH.with_suffix(".xlsx.meta.json")
 
 
-def _template_info() -> dict:
+def _template_info() -> dict[str, Any]:
     path = DEFAULT_TEMPLATE_PATH
-    meta = {}
+    meta: dict[str, Any] = {}
     meta_path = _template_meta_path()
     if meta_path.exists():
         try:
@@ -176,7 +592,7 @@ def _validate_xlsx(content: bytes) -> None:
         raise ValueError(f"模板无法打开：{exc}") from exc
 
 
-def _parse_notify_flag(data: dict, *, default: bool | None = None) -> bool | None:
+def _parse_notify_flag(data: dict[str, Any], *, default: bool | None = None) -> bool | None:
     if "notify_feishu" not in data and "skip_notify" not in data:
         return default
     if "notify_feishu" in data:
@@ -184,6 +600,7 @@ def _parse_notify_flag(data: dict, *, default: bool | None = None) -> bool | Non
     return not bool(data.get("skip_notify"))
 
 
+# ------------------------------------------------------------------ 任务执行编排
 def _run_pipeline_job(
     year: int,
     quarter: int,
@@ -191,11 +608,10 @@ def _run_pipeline_job(
     *,
     notify_feishu: bool,
 ) -> None:
-    global _pipeline_state
     log_path = PLUGIN_ROOT / "logs" / f"pipeline_{beijing_strftime('%Y%m%d_%H%M%S')}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
-        str(PLUGIN_ROOT / ".venv" / "bin" / "python"),
+        str(_python_bin()),
         str(SCRIPT_DIR / "run_pipeline.py"),
         "--year",
         str(year),
@@ -210,58 +626,166 @@ def _run_pipeline_job(
     else:
         cmd.append("--skip-notify")
 
+    label = "使用现有数据生成区域日报" if skip_crawl else "同步数据并生成区域日报"
     with _pipeline_lock:
-        _pipeline_state.update({
-            "running": True,
-            "started_at": beijing_strftime("%Y-%m-%d %H:%M:%S"),
-            "finished_at": "",
-            "status": "running",
-            "log": f"$ {' '.join(cmd)}\n",
-            "result": {},
-        })
+        _pipeline_state.update(
+            {
+                "running": True,
+                "dataset": "district_reports",
+                "label": label,
+                "started_at": beijing_strftime("%Y-%m-%d %H:%M:%S"),
+                "finished_at": "",
+                "status": "running",
+                "summary": f"正在执行：{label}",
+                "result": {},
+            }
+        )
 
     try:
-        with log_path.open("w", encoding="utf-8") as fh:
-            proc = subprocess.run(
-                cmd,
-                cwd=str(PLUGIN_ROOT),
-                stdout=fh,
-                stderr=subprocess.STDOUT,
-                text=True,
-                env={**os.environ, "TZ": "Asia/Shanghai"},
-            )
-        text = log_path.read_text(encoding="utf-8")
+        with acquire_hub_sync_lock(get_dms_data_dir(PLUGIN_ROOT), timeout_seconds=600.0):
+            with log_path.open("w", encoding="utf-8") as fh:
+                proc = subprocess.run(
+                    cmd,
+                    cwd=str(PLUGIN_ROOT),
+                    stdout=fh,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    env={**os.environ, "TZ": "Asia/Shanghai"},
+                )
+        raw_text = log_path.read_text(encoding="utf-8")
         status = "ok" if proc.returncode == 0 else f"exit_{proc.returncode}"
     except Exception as exc:
-        text = str(exc)
+        raw_text = str(exc)
         status = "error"
 
-    result = {}
-    manifest = PLUGIN_ROOT / "output" / "pipeline_manifest.json"
-    if manifest.exists():
-        try:
-            result = json.loads(manifest.read_text(encoding="utf-8"))
-        except Exception:
-            result = {}
+    try:
+        publish_from_district_download(PLUGIN_ROOT / "download", plugin_root=PLUGIN_ROOT)
+    except Exception:
+        pass
 
     with _pipeline_lock:
-        _pipeline_state.update({
-            "running": False,
-            "finished_at": beijing_strftime("%Y-%m-%d %H:%M:%S"),
-            "status": status,
-            "log": text[-12000:],
-            "result": result,
-        })
+        _pipeline_state.update(
+            {
+                "running": False,
+                "finished_at": beijing_strftime("%Y-%m-%d %H:%M:%S"),
+                "status": status,
+                "summary": _sanitize_ui_text(raw_text[-6000:]),
+                "result": {"ok": status == "ok"},
+            }
+        )
+
+
+def _execute_hub_sync(
+    dataset: str,
+    *,
+    days: int = 30,
+    year: int | None = None,
+    quarter: int | None = None,
+    notify_feishu: bool | None = None,
+    if_stale_minutes: float = 0.0,
+) -> dict[str, Any]:
+    label = _SYNC_LABELS.get(dataset, dataset)
+    started_at = beijing_strftime("%Y-%m-%d %H:%M:%S")
+    with _pipeline_lock:
+        _pipeline_state.update(
+            {
+                "running": True,
+                "dataset": dataset,
+                "label": f"同步{label}",
+                "started_at": started_at,
+                "finished_at": "",
+                "status": "running",
+                "summary": f"[{started_at}] 正在同步：{label}",
+                "result": {},
+            }
+        )
+    try:
+        res = sync_dataset(
+            dataset,
+            days=days,
+            year=year,
+            quarter=quarter,
+            notify_feishu=notify_feishu,
+            if_stale_minutes=if_stale_minutes,
+            plugin_root=PLUGIN_ROOT,
+        )
+        ok = bool(res.get("ok"))
+        finished = beijing_strftime("%Y-%m-%d %H:%M:%S")
+        if res.get("reused_fresh"):
+            summary = f"[{finished}] {label}已是最新数据，直接复用。"
+        elif ok:
+            meta = res.get("meta") or {}
+            cnt = meta.get("record_count")
+            cnt_text = f"（共 {cnt} 条记录）" if cnt is not None else ""
+            summary = f"[{finished}] 已完成同步：{label}{cnt_text}"
+        else:
+            err = _sanitize_ui_text(str(res.get("error") or "同步未完成"))
+            summary = f"[{finished}] {label}同步异常：{err}"
+        with _pipeline_lock:
+            _pipeline_state.update(
+                {
+                    "running": False,
+                    "finished_at": finished,
+                    "status": "ok" if ok else "error",
+                    "summary": summary,
+                    "result": {"ok": ok},
+                }
+            )
+        return res
+    except Exception as exc:
+        finished = beijing_strftime("%Y-%m-%d %H:%M:%S")
+        err = _sanitize_ui_text(str(exc))
+        with _pipeline_lock:
+            _pipeline_state.update(
+                {
+                    "running": False,
+                    "finished_at": finished,
+                    "status": "error",
+                    "summary": f"[{finished}] {label}执行异常：{err}",
+                    "result": {"ok": False, "error": err},
+                }
+            )
+        return {"ok": False, "dataset": dataset, "error": err}
+
+
+# ------------------------------------------------------------------ 页面与基础接口
+@app.get("/favicon.ico")
+def favicon_ico():
+    return send_from_directory(str(PLUGIN_ROOT / "static" / "brand"), "favicon.ico")
+
+
+@app.get("/healthz")
+def healthz():
+    ok, state = _browser_ok()
+    ka = _get_keepalive_info(state)
+    cat = load_catalog(plugin_root=PLUGIN_ROOT)
+    datasets_brief = {
+        k: {
+            "ready": v["ready"],
+            "status": v["status"],
+            "synced_at": v["synced_at"],
+            "snapshot_date": v["snapshot_date"],
+            "record_count": v["record_count"],
+        }
+        for k, v in cat["datasets"].items()
+    }
+    return jsonify(
+        {
+            "ok": True,
+            "service": "dms-data-hub",
+            "browser_ok": ok,
+            "keepalive_running": ka["running"],
+            "need_login": ka["need_login"],
+            "datasets": datasets_brief,
+        }
+    )
 
 
 @app.get("/contacts")
 def contacts_page():
     from directory_sync import national_rows_for_page
 
-    return render_template(
-        "contacts.html",
-        national_list=national_rows_for_page(),
-    )
+    return render_template("contacts.html", national_list=national_rows_for_page())
 
 
 @app.post("/contacts/national/add")
@@ -272,7 +796,8 @@ def contacts_national_add():
     phone = str(request.form.get("phone") or "").strip()
     if name or phone:
         current = [
-            item for item in load_national_recipients()
+            item
+            for item in load_national_recipients()
             if item.get("name") != name and item.get("phone") != phone
         ]
         current.append({"name": name, "phone": phone, "open_id": ""})
@@ -287,7 +812,8 @@ def contacts_national_delete():
     name = str(request.form.get("name") or "").strip()
     phone = str(request.form.get("phone") or "").strip()
     kept = [
-        item for item in load_national_recipients()
+        item
+        for item in load_national_recipients()
         if not (item.get("name") == name and item.get("phone") == phone)
     ]
     save_national_recipients(kept, resolve=False)
@@ -298,11 +824,18 @@ def contacts_national_delete():
 def index():
     settings = load_settings()
     ok, state = _browser_ok()
+    if ok and state.get("port"):
+        _ensure_keepalive_process(allow_launch_browser=False)
+    keepalive_info = _get_keepalive_info(state)
+    catalog = load_catalog(plugin_root=PLUGIN_ROOT, dashboard_only=True)
     return render_template(
         "dashboard.html",
-        session_home=str(get_session_home(PLUGIN_ROOT)),
+        browser=state or None,
         browser_ok=ok,
-        browser_label=("在线" if ok else "离线"),
+        browser_label=("需重新登录" if keepalive_info["need_login"] else ("在线" if ok else "离线")),
+        keepalive_info=keepalive_info,
+        available_browsers=_detect_available_browsers(),
+        catalog_items=catalog["items"],
         year=int(settings["year"]),
         quarter=int(settings["quarter"]),
         notify_feishu=bool(settings.get("notify_feishu", True)),
@@ -314,20 +847,134 @@ def index():
 @app.get("/api/status")
 def api_status():
     ok, state = _browser_ok()
+    if ok and state.get("port"):
+        _ensure_keepalive_process(allow_launch_browser=False)
+    keepalive_info = _get_keepalive_info(state)
+    catalog = load_catalog(plugin_root=PLUGIN_ROOT, dashboard_only=True)
     with _pipeline_lock:
         pipeline = dict(_pipeline_state)
-    return jsonify({
-        "browser_ok": ok,
-        "browser": state,
-        "session_home": str(get_session_home(PLUGIN_ROOT)),
-        "settings": load_settings(),
-        "pipeline": pipeline,
-        "latest_report": _latest_report(),
-        "latest_manifest": _latest_manifest_text(),
-        "template": ({"retired": True} if _engine_reportdb() else _template_info()),
-        "engine": "reportdb" if _engine_reportdb() else "excel",
-        "session_monitor": load_session_monitor(PLUGIN_ROOT),
-    })
+    latest_rep = _latest_report()
+    return jsonify(
+        {
+            "browser_ok": ok,
+            "browser": {
+                "alive": ok,
+                "startedAt": state.get("startedAt") or "",
+                "dms_page": ok,
+            }
+            if state
+            else {},
+            "available_browsers": _detect_available_browsers(),
+            "keepalive_running": keepalive_info["running"],
+            "keepalive_info": keepalive_info,
+            "settings": load_settings(),
+            "pipeline": pipeline,
+            "catalog": catalog,
+            "latest_report": Path(latest_rep).name if latest_rep else "",
+            "has_latest_report": bool(latest_rep),
+            "latest_summary": pipeline.get("summary") or _latest_manifest_summary(),
+            "template": ({"retired": True} if _engine_reportdb() else _template_info()),
+            "engine": "reportdb" if _engine_reportdb() else "excel",
+            "session_monitor": keepalive_info.get("session_monitor") or load_session_monitor(PLUGIN_ROOT),
+        }
+    )
+
+
+@app.post("/api/browser/launch")
+def api_browser_launch():
+    data = request.get_json(force=True, silent=True) or {}
+    browser_name = str(data.get("browser") or DEFAULT_BROWSER_NAME)
+
+    existing_state = _load_browser_state()
+    existing_port = int((existing_state or {}).get("port") or 0)
+    if existing_state and existing_port and cdp_is_ready(existing_port):
+        ensure_dms_tab(existing_port)
+        write_browser_state(get_default_state_file(PLUGIN_ROOT), existing_state)
+        _ensure_keepalive_process(allow_launch_browser=False)
+        return jsonify(
+            {
+                "launched": True,
+                "reused": True,
+                "message": "DMS 登录会话已在运行，已连接当前会话",
+            }
+        )
+
+    try:
+        browser_executable = detect_browser(browser_name, None)
+    except FileNotFoundError as exc:
+        return jsonify({"error": _sanitize_ui_text(str(exc)) or "未找到可用浏览器"}), 400
+
+    port = find_free_port()
+    browser_profile_dir = _browser_profile_dir()
+    browser_profile_dir.mkdir(parents=True, exist_ok=True)
+    cmd = build_shared_chromium_command(browser_executable, port, browser_profile_dir)
+
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except Exception as exc:
+        return jsonify({"error": f"启动登录会话失败：{_sanitize_ui_text(str(exc))}"}), 500
+
+    time.sleep(3)
+
+    if not process_is_running(proc.pid):
+        recovered = _find_existing_browser()
+        if recovered and cdp_is_ready(int(recovered.get("port") or 0)):
+            write_browser_state(get_default_state_file(PLUGIN_ROOT), recovered)
+            return jsonify(
+                {
+                    "launched": True,
+                    "reused": True,
+                    "message": "已自动连接到现有登录会话",
+                }
+            )
+        return jsonify({"error": "登录会话启动异常，请检查是否已有登录窗口在运行"}), 500
+
+    rdir = _runtime_dir()
+    rdir.mkdir(parents=True, exist_ok=True)
+    write_browser_state(
+        get_default_state_file(PLUGIN_ROOT),
+        {
+            "port": port,
+            "pid": proc.pid,
+            "browserExecutable": str(browser_executable),
+            "browserProfileDir": str(browser_profile_dir),
+            "targetUrl": DEFAULT_TARGET_URL,
+            "startedAt": beijing_iso(),
+        },
+    )
+    ensure_dms_tab(port)
+
+    if sys.platform == "darwin":
+        try:
+            subprocess.run(
+                ["osascript", "-e", f'tell application "{browser_executable.stem}" to activate'],
+                capture_output=True,
+                timeout=5,
+            )
+        except Exception:
+            pass
+
+    _ensure_keepalive_process(allow_launch_browser=False)
+    return jsonify(
+        {
+            "launched": True,
+            "message": "已打开 DMS 登录页面，请完成登录",
+        }
+    )
+
+
+@app.post("/api/browser/disconnect")
+def api_browser_disconnect():
+    _stop_keepalive_process()
+    state_file = get_default_state_file(PLUGIN_ROOT)
+    state_file.unlink(missing_ok=True)
+    return jsonify({"disconnected": True})
 
 
 @app.post("/api/settings")
@@ -341,10 +988,12 @@ def api_settings():
     save_settings(year, quarter, notify_feishu=notify)
     settings = load_settings()
     notify_text = "推送" if settings.get("notify_feishu") else "不推送"
-    return jsonify({
-        "message": f"已保存 {year} Q{quarter}，飞书{notify_text}",
-        "settings": settings,
-    })
+    return jsonify(
+        {
+            "message": f"已保存 {year} Q{quarter}，飞书{notify_text}",
+            "settings": settings,
+        }
+    )
 
 
 @app.get("/api/template")
@@ -401,11 +1050,13 @@ def api_template_upload():
         json.dumps(meta, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
-    return jsonify({
-        "message": f"已更新标准模板（{original_name}）",
-        "template": _template_info(),
-        "backup": backup,
-    })
+    return jsonify(
+        {
+            "message": f"已更新标准模板（{original_name}）",
+            "template": _template_info(),
+            "backup": backup,
+        }
+    )
 
 
 @app.get("/api/report/latest")
@@ -441,32 +1092,128 @@ def api_pipeline_run():
         kwargs={"notify_feishu": bool(notify)},
         daemon=True,
     ).start()
-    return jsonify({
-        "started": True,
-        "year": year,
-        "quarter": quarter,
-        "skip_crawl": skip_crawl,
-        "notify_feishu": bool(notify),
-    })
+    return jsonify(
+        {
+            "started": True,
+            "year": year,
+            "quarter": quarter,
+            "skip_crawl": skip_crawl,
+            "notify_feishu": bool(notify),
+        }
+    )
 
 
-def _session_monitor_loop() -> None:
-    while True:
-        try:
-            observe_dms_session(PLUGIN_ROOT, source="district-console")
-        except Exception:
-            pass
-        time.sleep(30)
+# ------------------------------------------------------------------ 数据中台开放接口（/api/v1/*）
+@app.get("/api/v1/catalog")
+def api_v1_catalog():
+    cat = load_catalog(plugin_root=PLUGIN_ROOT)
+    with _pipeline_lock:
+        task = {
+            "running": _pipeline_state["running"],
+            "dataset": _pipeline_state["dataset"],
+            "label": _pipeline_state["label"],
+            "started_at": _pipeline_state["started_at"],
+            "finished_at": _pipeline_state["finished_at"],
+            "status": _pipeline_state["status"],
+        }
+    return jsonify({"ok": True, **cat, "sync_task": task})
+
+
+@app.get("/api/v1/datasets/<dataset_id>")
+def api_v1_dataset_get(dataset_id: str):
+    if dataset_id not in DATASET_SPECS:
+        return jsonify({"ok": False, "error": "not_found", "message": f"未知数据集：{dataset_id}"}), 404
+    data = read_dataset_json(dataset_id, plugin_root=PLUGIN_ROOT)
+    if data is None:
+        return jsonify({"ok": False, "error": "empty", "message": "该数据集暂无已同步数据"}), 404
+    return jsonify({"ok": True, **data})
+
+
+@app.get("/api/v1/datasets/<dataset_id>/xlsx")
+def api_v1_dataset_xlsx(dataset_id: str):
+    if dataset_id not in DATASET_SPECS:
+        return jsonify({"ok": False, "error": "not_found", "message": f"未知数据集：{dataset_id}"}), 404
+    xlsx_path = get_dataset_xlsx_path(dataset_id, plugin_root=PLUGIN_ROOT)
+    if xlsx_path is None:
+        return jsonify({"ok": False, "error": "empty", "message": "该数据集暂无可下载的 Excel 文件"}), 404
+    cat = load_catalog(plugin_root=PLUGIN_ROOT)
+    meta = cat["datasets"].get(dataset_id) or {}
+    snap = (meta.get("snapshot_date") or beijing_strftime("%Y-%m-%d")).replace("-", "")
+    label = DATASET_SPECS[dataset_id]["label"]
+    return send_xlsx_file(xlsx_path, display_name=f"{label}_{snap}.xlsx")
+
+
+@app.post("/api/v1/sync")
+def api_v1_sync():
+    data = request.get_json(force=True, silent=True) or {}
+    dataset = str(data.get("dataset") or "all").strip()
+    if dataset not in _SYNC_LABELS:
+        return jsonify({"ok": False, "error": "invalid_dataset", "message": f"不支持的同步类型：{dataset}"}), 400
+
+    try:
+        days = int(data.get("days") or 30)
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "invalid_days", "message": "天数参数无效"}), 400
+    days = max(1, min(days, 365))
+
+    try:
+        if_stale_minutes = float(data.get("if_stale_minutes") or 0.0)
+    except (TypeError, ValueError):
+        if_stale_minutes = 0.0
+
+    year = int(data["year"]) if data.get("year") else None
+    quarter = int(data["quarter"]) if data.get("quarter") else None
+    notify = _parse_notify_flag(data, default=None)
+    wait = bool(data.get("wait", False))
+    label = _SYNC_LABELS[dataset]
+
+    if wait:
+        res = _execute_hub_sync(
+            dataset,
+            days=days,
+            year=year,
+            quarter=quarter,
+            notify_feishu=notify,
+            if_stale_minutes=if_stale_minutes,
+        )
+        code = 200 if res.get("ok") else 502
+        return jsonify(res), code
+
+    with _pipeline_lock:
+        if _pipeline_state["running"]:
+            return jsonify({"ok": False, "error": "busy", "message": "已有同步任务正在运行中，请稍候"}), 409
+
+    threading.Thread(
+        target=_execute_hub_sync,
+        args=(dataset,),
+        kwargs={
+            "days": days,
+            "year": year,
+            "quarter": quarter,
+            "notify_feishu": notify,
+            "if_stale_minutes": if_stale_minutes,
+        },
+        daemon=True,
+    ).start()
+    return jsonify(
+        {
+            "ok": True,
+            "started": True,
+            "dataset": dataset,
+            "message": f"已开始同步：{label}",
+        }
+    )
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description="DMS 数据同步控制台")
     parser.add_argument("--host", default=os.getenv("CONSOLE_HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=int(os.getenv("CONSOLE_PORT", "9003")))
     args = parser.parse_args()
-    print(f"区域报表自动化控制台 http://{args.host}:{args.port}")
+    print(f"DMS 数据同步控制台 http://{args.host}:{args.port}")
     print(f"Session home: {get_session_home(PLUGIN_ROOT)}")
-    threading.Thread(target=_session_monitor_loop, daemon=True).start()
+    print(f"DMS hub data dir: {get_dms_data_dir(PLUGIN_ROOT)}")
+    _start_keepalive_watchdog()
     app.run(host=args.host, port=args.port, debug=False, use_reloader=False)
     return 0
 

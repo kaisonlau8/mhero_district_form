@@ -1,14 +1,22 @@
 {% extends "base.html" %}
-{% block title %}控制台 — 区域报表自动化{% endblock %}
+{% block title %}控制台 — DMS 数据同步控制台{% endblock %}
 {% block content %}
-<h2 style="font-size:20px; margin-bottom:16px;">DMS 数据同步与报表生成</h2>
+<h2 style="font-size:20px; margin-bottom:16px;">DMS 数据中台与同步总览</h2>
 
 <div class="grid">
   <div class="stat">
-    <div class="num" id="browser-status" style="color:{{ 'var(--turquoise)' if browser_ok else 'var(--red)' }};">
-      {{ '在线' if browser_ok else '离线' }}
+    <div class="num" id="browser-status" style="color:{{ 'var(--orange)' if keepalive_info.need_login else ('var(--turquoise)' if browser_ok else 'var(--red)') }};">
+      {{ '需重新登录' if keepalive_info.need_login else ('在线' if browser_ok else '离线') }}
     </div>
-    <div class="label">DMS 同步会话</div>
+    <div class="label">DMS 登录会话</div>
+  </div>
+  <div class="stat">
+    <div class="num" id="keepalive-status" style="color:{{ 'var(--orange)' if keepalive_info.need_login else ('var(--turquoise)' if keepalive_info.running else 'var(--red)') }};">
+      {{ '需重新登录' if keepalive_info.need_login else ('已开启' if keepalive_info.running else '未开启') }}
+    </div>
+    <div class="label" id="keepalive-detail">
+      {% if keepalive_info.need_login %}请重新完成 DMS 登录{% elif keepalive_info.running and keepalive_info.next_refresh_at_epoch %}下次刷新 {{ keepalive_info.seconds_left }} 秒{% else %}会话保活{% endif %}
+    </div>
   </div>
   <div class="stat">
     <div class="num" id="pipeline-status">空闲</div>
@@ -18,7 +26,7 @@
     <div class="num" id="notify-status" style="color:{{ 'var(--turquoise)' if notify_feishu else 'var(--gray)' }};">
       {{ '开启' if notify_feishu else '关闭' }}
     </div>
-    <div class="label">飞书推送</div>
+    <div class="label">日报飞书推送</div>
   </div>
   <div class="stat">
     <div class="num" id="period-status">{{ year }} Q{{ quarter }}</div>
@@ -27,30 +35,61 @@
 </div>
 
 <div class="card">
-  <h2>DMS 登录监控</h2>
-  <p style="font-size:14px; margin-bottom:8px;">
-    当前：<strong id="session-monitor-status">—</strong>
-    　今日退出：<strong id="session-monitor-count">0</strong>
-    　最近变化：<span id="session-monitor-changed">—</span>
-  </p>
-  <div class="ds-collapse" data-ds-title="登录事件">
-  <table>
-    <thead><tr><th>时间</th><th>状态</th><th>来源</th><th>页面</th><th>备注</th></tr></thead>
-    <tbody id="session-monitor-events" data-ds-skeleton><tr><td colspan="5" class="muted">加载中…</td></tr></tbody>
-  </table>
+  <h2>业务数据目录与同步</h2>
+  <p class="muted" style="margin-bottom:12px;">每日 08:30 同步保养提醒、备件库存与服务管理报表，09:50 与 16:50 同步事故维修工单；也可按需手动同步。</p>
+  <div class="actions">
+    <button class="btn btn-primary" id="btn-sync-all" type="button" onclick="triggerHubSync('all')">同步全部业务数据</button>
+    <button class="btn btn-outline" id="btn-sync-reminders" type="button" onclick="triggerHubSync('maintenance_reminders')">同步保养提醒任务</button>
+    <button class="btn btn-outline" id="btn-sync-accident" type="button" onclick="triggerHubSync('accident_repair_orders')">同步事故维修工单</button>
+  </div>
+  <div class="tw ant-table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th data-card-title>业务数据集</th>
+          <th>状态</th>
+          <th>最新更新时间</th>
+          <th>记录规模</th>
+          <th>操作</th>
+        </tr>
+      </thead>
+      <tbody id="catalog-tbody">
+        {% for item in catalog_items %}
+        <tr>
+          <td><strong>{{ item.label }}</strong></td>
+          <td>
+            <span class="badge {{ 'badge-green' if item.ready else 'badge-orange' }}">
+              {{ '就绪' if item.ready else '待同步' }}
+            </span>
+          </td>
+          <td>{{ item.synced_at or '—' }}</td>
+          <td>
+            {% if item.record_count is not none %}{{ item.record_count }} 条{% elif item.size_bytes %}{{ (item.size_bytes / 1024)|round(1) }} KB{% else %}—{% endif %}
+          </td>
+          <td>
+            {% if item.has_xlsx %}
+            <a class="link" href="/api/v1/datasets/{{ item.id }}/xlsx" download>下载表格</a>
+            {% else %}
+            <span class="muted">—</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
   </div>
 </div>
 
 <div class="card">
-  <h2>任务参数</h2>
-  <p class="muted" style="margin-bottom:12px;">每日 08:30 按以下配置自动同步数据并生成报表。</p>
+  <h2>区域日报参数与生成</h2>
+  <p class="muted" style="margin-bottom:12px;">每日 08:30 按以下周期同步售后源表并生成区域各指标日报。</p>
   <div class="field">
     <label for="year">年份</label>
     <input id="year" type="number" value="{{ year }}" min="2020" max="2100" />
   </div>
   <div class="field">
     <label for="quarter">季度</label>
-    <select id="quarter">
+    <select id="quarter" class="ant-select">
       {% for q in [1,2,3,4] %}
       <option value="{{ q }}" {% if q == quarter %}selected{% endif %}>Q{{ q }}</option>
       {% endfor %}
@@ -64,14 +103,61 @@
     </label>
   </div>
   <div class="actions">
-    <button class="btn btn-primary" id="btn-save" onclick="saveSettings()">保存配置</button>
-    <button class="btn btn-success" id="btn-run" onclick="runPipeline(false)">同步并生成报表</button>
-    <button class="btn btn-outline" id="btn-skip" onclick="runPipeline(true)">使用本地数据重新生成</button>
-    <a class="btn btn-outline" href="/api/report/latest" download id="latestReportLink" {% if not latest_report %}style="display:none"{% endif %}><svg class="ai" aria-hidden="true"><use href="#i-download"/></svg>下载报表</a>
+    <button class="btn btn-primary" id="btn-save" type="button" onclick="saveSettings()">保存配置</button>
+    <button class="btn btn-success" id="btn-run" type="button" onclick="runPipeline(false)">同步并生成日报</button>
+    <button class="btn btn-outline" id="btn-skip" type="button" onclick="runPipeline(true)">使用当前数据生成日报</button>
+    <a class="btn btn-outline" href="/api/report/latest" download id="latestReportLink" {% if not latest_report %}style="display:none"{% endif %}><svg class="ai" aria-hidden="true"><use href="#i-download"/></svg>下载日报</a>
   </div>
-  <p id="task-detail" class="muted">同步会话：{{ browser_label }}</p>
-  {% if engine_reportdb %}<p class="muted">当前模式：<b>系统统一计算</b>，日报由系统统一汇总并推送飞书。</p>
+  {% if engine_reportdb %}<p class="muted">当前模式：<b>系统统一计算</b>，日报汇总完成后推送飞书。</p>
   {% else %}<p class="muted">导出与飞书推送均为完整公式版。</p>{% endif %}
+</div>
+
+<div class="card">
+  <h2>DMS 登录会话管理</h2>
+  <div id="browser-detail" style="margin-bottom:12px;">
+    {% if browser %}
+    <p class="muted" style="margin:0;">
+      会话状态：<span class="badge {{ 'badge-orange' if keepalive_info.need_login else ('badge-green' if browser_ok else 'badge-red') }}" id="browser-badge">{{ browser_label }}</span>
+      {% if browser.startedAt %}　启动时间：{{ browser.startedAt }}{% endif %}
+    </p>
+    {% else %}
+    <p class="muted" style="margin:0;">尚未建立 DMS 登录会话，请选择登录方式并启动登录。</p>
+    {% endif %}
+  </div>
+  <div class="actions">
+    <label for="browser-select" style="font-size:14px;">登录方式</label>
+    <select id="browser-select" class="ant-select">
+      {% for b in available_browsers %}
+      {% if b.available %}
+      <option value="{{ b.name }}" {% if b.default %}selected{% endif %}>{{ b.label }}（可用）</option>
+      {% else %}
+      <option value="{{ b.name }}" disabled>{{ b.label }}（未安装）</option>
+      {% endif %}
+      {% endfor %}
+    </select>
+    <button class="btn btn-primary" id="btn-browser-launch" type="button" onclick="launchBrowser()">启动登录</button>
+    {% if browser %}
+    <button class="btn btn-outline" id="btn-browser-disconnect" type="button" onclick="disconnectBrowser()">断开连接</button>
+    {% endif %}
+  </div>
+  <p class="muted" id="browser-hint">
+    {% if keepalive_info.need_login %}DMS 会话已失效，请在登录窗口重新完成登录。{% elif browser_ok %}登录会话在线，可正常执行数据同步。{% else %}点击「启动登录」后完成 DMS 登录。{% endif %}
+  </p>
+</div>
+
+<div class="card">
+  <h2>DMS 登录状态记录</h2>
+  <p style="font-size:14px; margin-bottom:8px;">
+    当前：<strong id="session-monitor-status">—</strong>
+    　今日退出：<strong id="session-monitor-count">0</strong>
+    　最近变化：<span id="session-monitor-changed">—</span>
+  </p>
+  <div class="ds-collapse" data-ds-title="登录事件">
+  <table>
+    <thead><tr><th>时间</th><th>状态</th><th>来源</th><th>页面</th><th>备注</th></tr></thead>
+    <tbody id="session-monitor-events" data-ds-skeleton><tr><td colspan="5" class="muted">加载中…</td></tr></tbody>
+  </table>
+  </div>
 </div>
 
 {% if not engine_reportdb %}<div class="card">
@@ -80,7 +166,7 @@
   <div id="templateInfo" class="muted" data-ds-skeleton style="margin-bottom:12px;">加载中…</div>
   <div class="actions">
     <input id="templateFile" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
-    <button class="btn btn-primary" onclick="uploadTemplate()">上传并设为标准模板</button>
+    <button class="btn btn-primary" type="button" onclick="uploadTemplate()">上传并设为标准模板</button>
     <a class="link" href="/api/template/download" id="downloadTemplate">下载当前标准模板</a>
   </div>
 </div>{% endif %}
@@ -88,7 +174,7 @@
 <div class="card">
   <h2>运行状态</h2>
   <div id="status" class="muted" data-ds-skeleton>加载中…</div>
-  <div class="ds-collapse" data-ds-title="运行日志" data-ds-count="1">
+  <div class="ds-collapse" data-ds-title="最近执行摘要" data-ds-count="1">
     <div class="boardui-scroll log-wrap">
       <pre class="log boardui-scroll-viewport" id="log"></pre>
       <div class="boardui-scroll-edge" aria-hidden="true"><span></span></div>
@@ -97,11 +183,46 @@
 </div>
 
 <script>
+let keepaliveNextRefreshEpoch = {{ keepalive_info.next_refresh_at_epoch or 0 }};
+let keepaliveRunning = {{ 'true' if keepalive_info.running else 'false' }};
+let keepaliveNeedLogin = {{ 'true' if keepalive_info.need_login else 'false' }};
+
 function formatBytes(n) {
-  if (!n && n !== 0) return '-';
+  if (!n && n !== 0) return '—';
   if (n < 1024) return n + ' B';
   if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
   return (n / 1024 / 1024).toFixed(2) + ' MB';
+}
+
+function escapeHtml(text) {
+  return String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function renderKeepaliveStatus() {
+  const statusEl = document.getElementById('keepalive-status');
+  const detailEl = document.getElementById('keepalive-detail');
+  if (!statusEl || !detailEl) return;
+  if (keepaliveNeedLogin) {
+    statusEl.textContent = '需重新登录';
+    statusEl.style.color = 'var(--orange)';
+    detailEl.textContent = '请重新完成 DMS 登录';
+    return;
+  }
+  if (!keepaliveRunning) {
+    statusEl.textContent = '未开启';
+    statusEl.style.color = 'var(--red)';
+    detailEl.textContent = '会话保活';
+    return;
+  }
+  const nowEpoch = Math.floor(Date.now() / 1000);
+  const secondsLeft = keepaliveNextRefreshEpoch ? Math.max(keepaliveNextRefreshEpoch - nowEpoch, 0) : 0;
+  statusEl.textContent = '已开启';
+  statusEl.style.color = 'var(--turquoise)';
+  detailEl.textContent = keepaliveNextRefreshEpoch ? ('下次刷新 ' + secondsLeft + ' 秒') : '初始化中';
 }
 
 function currentSettingsPayload(extra) {
@@ -116,20 +237,43 @@ function currentSettingsPayload(extra) {
 function renderTemplate(t) {
   const el = document.getElementById('templateInfo');
   const link = document.getElementById('downloadTemplate');
+  if (!el || !link) return;
   if (!t || !t.exists) {
     el.innerHTML = '<span class="bad">尚未找到标准模板，请先上传。</span>';
     link.style.display = 'none';
     return;
   }
-  const tplName = t.uploaded_as || (t.path ? t.path.split('/').pop() : '标准模板.xlsx');
+  const tplName = t.uploaded_as || '标准模板.xlsx';
   el.innerHTML =
-    `当前模板：<code>${tplName}</code><br>` +
-    `大小：${formatBytes(t.size)}　更新时间：${t.mtime}`;
+    `当前模板：<code>${escapeHtml(tplName)}</code><br>` +
+    `大小：${formatBytes(t.size)}　更新时间：${escapeHtml(t.mtime)}`;
   link.style.display = '';
 }
 
+function renderCatalog(items) {
+  const tbody = document.getElementById('catalog-tbody');
+  if (!tbody || !Array.isArray(items)) return;
+  tbody.innerHTML = items.map((item) => {
+    const badgeCls = item.ready ? 'badge-green' : 'badge-orange';
+    const badgeTxt = item.ready ? '就绪' : '待同步';
+    const countTxt = (item.record_count !== null && item.record_count !== undefined)
+      ? (item.record_count + ' 条')
+      : (item.size_bytes ? formatBytes(item.size_bytes) : '—');
+    const actionHtml = item.has_xlsx
+      ? `<a class="link" href="/api/v1/datasets/${encodeURIComponent(item.id)}/xlsx" download>下载表格</a>`
+      : '<span class="muted">—</span>';
+    return `<tr>
+      <td><strong>${escapeHtml(item.label)}</strong></td>
+      <td><span class="badge ${badgeCls}">${badgeTxt}</span></td>
+      <td>${escapeHtml(item.synced_at || '—')}</td>
+      <td>${escapeHtml(countTxt)}</td>
+      <td>${actionHtml}</td>
+    </tr>`;
+  }).join('');
+}
+
 function setRunning(running) {
-  ['btn-run', 'btn-skip'].forEach((id) => {
+  ['btn-run', 'btn-skip', 'btn-sync-all', 'btn-sync-reminders', 'btn-sync-accident'].forEach((id) => {
     const btn = document.getElementById(id);
     if (btn) btn.disabled = running;
   });
@@ -138,12 +282,34 @@ function setRunning(running) {
 async function refresh() {
   const r = await fetch('/api/status');
   const d = await r.json();
-  const browserOk = d.browser_ok;
+  const browserOk = !!d.browser_ok;
   const running = !!(d.pipeline && d.pipeline.running);
   const settings = d.settings || {};
 
-  document.getElementById('browser-status').textContent = browserOk ? '在线' : '离线';
-  document.getElementById('browser-status').style.color = browserOk ? 'var(--turquoise)' : 'var(--red)';
+  keepaliveRunning = !!(d.keepalive_info && d.keepalive_info.running);
+  keepaliveNextRefreshEpoch = d.keepalive_info ? (d.keepalive_info.next_refresh_at_epoch || 0) : 0;
+  keepaliveNeedLogin = !!(d.keepalive_info && d.keepalive_info.need_login);
+  renderKeepaliveStatus();
+
+  const bEl = document.getElementById('browser-status');
+  if (keepaliveNeedLogin) {
+    bEl.textContent = '需重新登录';
+    bEl.style.color = 'var(--orange)';
+  } else {
+    bEl.textContent = browserOk ? '在线' : '离线';
+    bEl.style.color = browserOk ? 'var(--turquoise)' : 'var(--red)';
+  }
+  const badge = document.getElementById('browser-badge');
+  if (badge) {
+    badge.textContent = keepaliveNeedLogin ? '需重新登录' : (browserOk ? '在线' : '离线');
+    badge.className = 'badge ' + (keepaliveNeedLogin ? 'badge-orange' : (browserOk ? 'badge-green' : 'badge-red'));
+  }
+  const hint = document.getElementById('browser-hint');
+  if (hint) {
+    hint.textContent = keepaliveNeedLogin
+      ? 'DMS 会话已失效，请在登录窗口重新完成登录。'
+      : (browserOk ? '登录会话在线，可正常执行数据同步。' : '点击「启动登录」后完成 DMS 登录。');
+  }
 
   const pLabels = { idle: '空闲', running: '运行中', ok: '已完成', error: '异常' };
   const rawStatus = (d.pipeline && d.pipeline.status) || 'idle';
@@ -162,22 +328,28 @@ async function refresh() {
   }
   if (active !== 'year' && settings.year) document.getElementById('year').value = settings.year;
   if (active !== 'quarter' && settings.quarter) document.getElementById('quarter').value = settings.quarter;
-  document.getElementById('period-status').textContent = `${settings.year || '-'} Q${settings.quarter || '-'}`;
+  document.getElementById('period-status').textContent = `${settings.year || '—'} Q${settings.quarter || '—'}`;
 
   const latest = d.latest_report || '';
   const latestLink = document.getElementById('latestReportLink');
-  latestLink.style.display = latest ? '' : 'none';
+  if (latestLink) latestLink.style.display = d.has_latest_report ? '' : 'none';
 
+  if (d.catalog && Array.isArray(d.catalog.items)) {
+    renderCatalog(d.catalog.items);
+  }
+
+  const curLabel = (d.pipeline && d.pipeline.label) ? `（${escapeHtml(d.pipeline.label)}）` : '';
   document.getElementById('status').innerHTML =
-    `同步会话：<span class="${browserOk ? 'ok' : 'bad'}">${browserOk ? '在线' : '离线'}</span>　` +
-    `任务：<span class="${running ? 'bad' : 'ok'}">${running ? '运行中' : '空闲'}</span>　` +
-    `最近状态：${statusText}　` +
+    `登录会话：<span class="${browserOk ? 'ok' : 'bad'}">${keepaliveNeedLogin ? '需重新登录' : (browserOk ? '在线' : '离线')}</span>　` +
+    `任务：<span class="${running ? 'bad' : 'ok'}">${running ? '运行中' : '空闲'}</span>${curLabel}　` +
+    `最近状态：${escapeHtml(statusText)}　` +
     `飞书推送：${notifyOn ? '开启' : '关闭'}` +
-    (latest ? `　最新报表：<code>${latest.split('/').pop()}</code>` : '');
+    (latest ? `　最新日报：<code>${escapeHtml(latest)}</code>` : '');
 
-  document.getElementById('log').textContent = (d.pipeline && d.pipeline.log) || d.latest_manifest || '';
+  document.getElementById('log').textContent = d.latest_summary || '暂无执行记录';
   setRunning(running);
   if (document.getElementById('templateInfo')) renderTemplate(d.template);
+
   (function renderSessionMonitor(m) {
     const statusEl = document.getElementById('session-monitor-status');
     const countEl = document.getElementById('session-monitor-count');
@@ -185,7 +357,7 @@ async function refresh() {
     const table = document.getElementById('session-monitor-events');
     if (!statusEl || !m) return;
     const labels = {logged_in:'已登录', logged_out:'退出登录', missing:'未打开页面', offline:'会话离线', other:'其他'};
-    const srcLabels = {'district-console':'控制台', keepalive:'定时巡检', 'dms-keepalive':'定时巡检'};
+    const srcLabels = {'district-console':'控制台巡检', keepalive:'定时保活', 'dms-keepalive':'定时保活', watchdog:'定时巡检', 'keepalive-poll':'定时保活', 'hard-refresh':'会话保活'};
     const status = (m.current && m.current.status) || 'other';
     statusEl.textContent = labels[status] || status;
     statusEl.style.color = status === 'logged_out' ? 'var(--orange)' : (status === 'logged_in' ? 'var(--turquoise)' : 'var(--gray)');
@@ -194,13 +366,54 @@ async function refresh() {
     if (table) {
       const events = (m.recent || []).slice().reverse();
       table.innerHTML = events.length ? events.map((e) => {
-        const page = (e.title || e.url || '').slice(0, 48);
+        const page = (e.title || (e.status === 'logged_in' ? 'DMS 首页' : '—')).slice(0, 48);
         const marks = (e.markers || []).map((x) => String(x).replace(/^(body|title|url|hint):/i, '')).join('、');
-        const src = srcLabels[e.source] || e.source || '';
-        return `<tr><td>${e.at || ''}</td><td>${labels[e.status] || e.status}</td><td>${src}</td><td title="${e.url || ''}">${page}</td><td>${marks}</td></tr>`;
+        const src = srcLabels[e.source] || '状态检查';
+        return `<tr><td>${escapeHtml(e.at || '')}</td><td>${escapeHtml(labels[e.status] || e.status)}</td><td>${escapeHtml(src)}</td><td>${escapeHtml(page)}</td><td>${escapeHtml(marks)}</td></tr>`;
       }).join('') : '<tr><td colspan="5" class="muted">尚无记录</td></tr>';
     }
   })(d.session_monitor || {});
+}
+
+async function triggerHubSync(dataset) {
+  const payload = currentSettingsPayload({ dataset: dataset, wait: false });
+  const r = await fetch('/api/v1/sync', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const d = await r.json();
+  if (!r.ok || d.ok === false) {
+    AntFeedback.notification.error({ title: '未能启动同步', description: d.message || d.error || '请稍后重试' });
+  } else {
+    AntFeedback.message.success(d.message || '已开始同步');
+  }
+  refresh();
+}
+
+async function launchBrowser() {
+  const browser = document.getElementById('browser-select').value;
+  const r = await fetch('/api/browser/launch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ browser }),
+  });
+  const d = await r.json();
+  if (!r.ok || !d.launched) {
+    AntFeedback.notification.error({ title: '启动失败', description: d.error || '请稍后重试' });
+    return;
+  }
+  AntFeedback.message.success(d.message || '登录会话已启动');
+  setTimeout(() => location.reload(), 600);
+}
+
+async function disconnectBrowser() {
+  if (!confirm('确认断开当前 DMS 登录会话？断开后需重新登录才能执行数据同步。')) return;
+  const r = await fetch('/api/browser/disconnect', { method: 'POST' });
+  if (r.ok) {
+    AntFeedback.message.success('已断开登录会话');
+    setTimeout(() => location.reload(), 500);
+  }
 }
 
 async function saveSettings() {
@@ -226,12 +439,13 @@ async function runPipeline(skipCrawl) {
   });
   const d = await r.json();
   if (d.error) AntFeedback.notification.error({ title: '运行失败', description: d.error });
+  else AntFeedback.message.success(skipCrawl ? '已开始重新生成日报' : '已开始同步并生成日报');
   refresh();
 }
 
 async function uploadTemplate() {
   const input = document.getElementById('templateFile');
-  if (!input.files || !input.files[0]) {
+  if (!input || !input.files || !input.files[0]) {
     AntFeedback.message.warning('请先选择 .xlsx 模板文件');
     return;
   }
@@ -248,7 +462,9 @@ async function uploadTemplate() {
   refresh();
 }
 
+renderKeepaliveStatus();
 refresh();
+setInterval(renderKeepaliveStatus, 1000);
 setInterval(refresh, 3000);
 </script>
 {% endblock %}

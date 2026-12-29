@@ -194,16 +194,18 @@ def resolve_backoff_seconds(value: float | None = None) -> float:
 
 
 def auto_login_candidates(plugin_root: Path) -> list[Path]:
-    """VIP ``dms_auto_login.py`` locations. First existing file wins."""
+    """``dms_auto_login.py`` locations. Local DMS hub script wins first."""
     paths: list[Path] = []
     env_script = (os.environ.get("DMS_AUTO_LOGIN_SCRIPT") or "").strip()
     if env_script:
         paths.append(Path(env_script).expanduser())
+    home = Path.home()
+    plugin_root = Path(plugin_root)
+    paths.append(plugin_root / "scripts" / "dms_auto_login.py")
+    paths.append(Path(__file__).resolve().parent / "dms_auto_login.py")
     vip_root = (os.environ.get("MHERO_VIP_ROOT") or "").strip()
     if vip_root:
         paths.append(Path(vip_root).expanduser() / "scripts" / "dms_auto_login.py")
-    home = Path.home()
-    plugin_root = Path(plugin_root)
     paths.extend(
         [
             plugin_root.parent / "m-hero-vip-custom-alert" / "scripts" / "dms_auto_login.py",

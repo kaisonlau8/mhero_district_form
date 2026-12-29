@@ -285,6 +285,15 @@ def run_pipeline(
                 result["reportdb"] = {"ok": False, "error": str(exc)}
                 print(f"[WARN] reportdb ingest failed: {exc}")
         # --- /reportdb ---
+        # --- 数据中台发布钩子：将本次下载的 7 份 DMS 源表与门店区域映射同步写入中台目录 ---
+        try:
+            from dms_hub import publish_from_district_download
+
+            hub_pub = publish_from_district_download(download_dir, plugin_root=PLUGIN_ROOT)
+            result["dms_hub"] = {"ok": hub_pub.get("ok", False), "count": len(hub_pub.get("published") or {})}
+        except Exception as exc:  # noqa: BLE001
+            print(f"[WARN] dms_hub publish failed: {exc}")
+        # --- /dms_hub ---
     except Exception as exc:
         result["status"] = "error"
         result["error"] = redact_text(str(exc))[:500]

@@ -94,30 +94,23 @@ DEFAULT_CRAWL_SCHEDULE: dict[str, Any] = {
     "entries": [
         {
             "id": "district-form",
-            "name": "区域报表",
+            "name": "区域报表与保养提醒同步",
             "time": "08:30",
-            "owners": ["mhero_district_form"],
-            "enabled": True,
-        },
-        {
-            "id": "vip-alert",
-            "name": "VIP保养提醒",
-            "time": "09:00",
-            "owners": ["vip_maintenance_reminder"],
+            "owners": ["mhero_district_form", "dms_data_hub"],
             "enabled": True,
         },
         {
             "id": "accident-morning",
-            "name": "事故车上午任务",
-            "time": "10:00",
-            "owners": ["crawl_maintenance_orders"],
+            "name": "事故维修工单上午同步",
+            "time": "09:50",
+            "owners": ["dms_accident_orders", "crawl_maintenance_orders", "dms_data_hub"],
             "enabled": True,
         },
         {
             "id": "accident-evening",
-            "name": "事故车下午报表",
-            "time": "17:00",
-            "owners": ["crawl_maintenance_orders"],
+            "name": "事故维修工单下午同步",
+            "time": "16:50",
+            "owners": ["dms_accident_orders", "crawl_maintenance_orders", "dms_data_hub"],
             "enabled": True,
         },
     ],
@@ -131,7 +124,7 @@ BROWSER_PROCESS_MARKERS = (
 )
 
 BROWSER_LABELS = {
-    "chromium": "Chromium (Playwright)",
+    "chromium": "内置浏览器",
     "chrome": "Google Chrome",
     "edge": "Microsoft Edge",
 }
