@@ -871,7 +871,7 @@ def render_national_recipients_widget(
   {manage_btn}
 </div>
 
-<div class="nr-modal-mask" id="nr-modal" role="dialog" aria-modal="true" aria-labelledby="nr-modal-title">
+<div class="nr-modal-mask nr-modal-backdrop" id="nr-modal" role="dialog" aria-modal="true" aria-labelledby="nr-modal-title">
   <div class="nr-modal-dialog">
     <div class="nr-modal-head">
       <h3 id="nr-modal-title">全国收件人管理</h3>
@@ -918,7 +918,7 @@ def render_national_recipients_widget(
   </div>
 </div>
 
-<div class="nr-modal-mask" id="nr-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="nr-confirm-title">
+<div class="nr-modal-mask nr-modal-backdrop" id="nr-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="nr-confirm-title">
   <div class="nr-modal-dialog is-sm">
     <div class="nr-modal-head">
       <h3 id="nr-confirm-title">确认删除</h3>
@@ -951,6 +951,10 @@ def render_national_recipients_widget(
     if (window.AntFeedback && AntFeedback.message && AntFeedback.message[kind]) AntFeedback.message[kind](msg);
   }}
   function syncScrollLock() {{
+    if (window.MheroModalLock && window.MheroModalLock.sync) {{
+      window.MheroModalLock.sync();
+      return;
+    }}
     var anyOpen = modal.classList.contains('is-open') || confirmModal.classList.contains('is-open');
     document.body.classList.toggle('ds-modal-open', anyOpen);
     document.documentElement.classList.toggle('ds-modal-open', anyOpen);

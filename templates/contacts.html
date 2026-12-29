@@ -142,7 +142,7 @@
 {% endif %}
 
 {% if can_edit %}
-<div class="c-modal-mask" id="nat-modal" role="dialog" aria-modal="true" aria-labelledby="nat-modal-title">
+<div class="c-modal-mask nr-modal-backdrop" id="nat-modal" role="dialog" aria-modal="true" aria-labelledby="nat-modal-title">
   <div class="c-modal-dialog">
     <div class="c-modal-head">
       <h3 id="nat-modal-title">新增全国收件人</h3>
@@ -179,7 +179,7 @@
   </div>
 </div>
 
-<div class="c-modal-mask" id="nat-del-modal" role="dialog" aria-modal="true" aria-labelledby="nat-del-title">
+<div class="c-modal-mask nr-modal-backdrop" id="nat-del-modal" role="dialog" aria-modal="true" aria-labelledby="nat-del-title">
   <div class="c-modal-dialog is-sm">
     <div class="c-modal-head">
       <h3 id="nat-del-title">确认删除</h3>
@@ -227,6 +227,10 @@
   var pendingDel = null;
 
   function syncScrollLock() {
+    if (window.MheroModalLock && window.MheroModalLock.sync) {
+      window.MheroModalLock.sync();
+      return;
+    }
     var open = modal.classList.contains('is-open') || delModal.classList.contains('is-open');
     document.body.classList.toggle('ds-modal-open', open);
     document.documentElement.classList.toggle('ds-modal-open', open);
