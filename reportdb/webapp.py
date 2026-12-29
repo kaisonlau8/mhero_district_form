@@ -29,6 +29,7 @@ from . import daily_report as daily_mod
 from . import exclusions as excl_mod
 from . import exemptions as ex_mod
 from . import spare as spare_mod
+from . import stores as stores_mod
 from .auth import AuthError, get_backend, service, sso_sync
 from .forbidden_page import DEFAULT_HUB_URL, render_no_access
 from .auth.oidc import STATE_COOKIE
@@ -127,6 +128,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def get_conn():
         conn = connect(path)
         try:
+            stores_mod.maybe_refresh_from_contacts_export(conn)
             yield conn
         finally:
             conn.close()

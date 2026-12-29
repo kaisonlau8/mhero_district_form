@@ -6,14 +6,17 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
 from . import config
-from .db import set_meta
+from .db import get_meta, set_meta
 
 
 def _now() -> str:
@@ -195,6 +198,56 @@ def sync_from_directory_json(conn: sqlite3.Connection, path: Path | None = None,
     set_meta(conn, "stores_directory_synced_at", str(data.get("synced_at") or ""))
     sync_direct_segment_from_groups(conn)
     return res
+
+
+_LIVE_CONTACTS_LOCK = threading.Lock()
+_LIVE_CONTACTS_STATE: dict[str, Any] = {"checked_at": 0.0, "sig": ""}
+
+
+def maybe_refresh_from_contacts_export(conn: sqlite3.Connection, *, min_interval: float = 2.0) -> bool:
+    """当 MHERO_CONTACTS_EXPORT_PATH（及可选 MHERO_GROUPS_EXPORT_PATH）更新时，轻量增量刷新门店表。
+
+    仅在显式配置了 MHERO_CONTACTS_EXPORT_PATH 且文件存在时启用；按 mtime 节流，无变化时几乎零开销。
+    """
+    raw_c = os.getenv("MHERO_CONTACTS_EXPORT_PATH", "").strip()
+    if not raw_c:
+        return False
+    now_mono = time.monotonic()
+    with _LIVE_CONTACTS_LOCK:
+        if min_interval > 0 and (now_mono - float(_LIVE_CONTACTS_STATE["checked_at"])) < min_interval:
+            return False
+        _LIVE_CONTACTS_STATE["checked_at"] = now_mono
+        c_path = Path(raw_c).expanduser()
+        try:
+            c_st = c_path.stat()
+            if not c_path.is_file():
+                return False
+        except OSError:
+            return False
+        sig_parts = [f"{c_path}:{c_st.st_mtime_ns}:{c_st.st_size}"]
+        raw_g = os.getenv("MHERO_GROUPS_EXPORT_PATH", "").strip()
+        if raw_g:
+            try:
+                g_path = Path(raw_g).expanduser()
+                if g_path.is_file():
+                    g_st = g_path.stat()
+                    sig_parts.append(f"{g_path}:{g_st.st_mtime_ns}:{g_st.st_size}")
+            except OSError:
+                pass
+        sig = "|".join(sig_parts)
+        if sig == _LIVE_CONTACTS_STATE["sig"]:
+            return False
+        try:
+            saved = get_meta(conn, "contacts_live_sig")
+            if saved == sig:
+                _LIVE_CONTACTS_STATE["sig"] = sig
+                return False
+            sync_from_directory_json(conn, path=c_path)
+            set_meta(conn, "contacts_live_sig", sig)
+            _LIVE_CONTACTS_STATE["sig"] = sig
+            return True
+        except (OSError, ValueError, StoreSyncAborted, sqlite3.Error):
+            return False
 
 
 def sync_from_contacts(conn: sqlite3.Connection, **kw) -> dict[str, int]:
