@@ -274,6 +274,7 @@ def call_auto_login(plugin_root: Path, port: int, reason: str) -> str:
 
 def default_recovery_deps(plugin_root: Path) -> dict[str, Callable]:
     from dfmc_browser_utils import (
+        active_crawl_block_reason,
         ensure_cdp_browser_running,
         get_default_state_file,
         hard_refresh_dms,
@@ -297,11 +298,15 @@ def default_recovery_deps(plugin_root: Path) -> dict[str, Callable]:
     def auto_login(port: int, reason: str) -> str:
         return call_auto_login(root, int(port), reason)
 
+    def busy_reason() -> Optional[str]:
+        return active_crawl_block_reason(root, ignore_pid=os.getpid())
+
     return {
         "ensure_port": ensure_port,
         "inspect": inspect,
         "refresh": refresh,
         "auto_login": auto_login,
+        "busy_reason": busy_reason,
     }
 
 
@@ -314,6 +319,15 @@ def recover_dms_session(plugin_root: Path | str, deps: dict | None = None) -> di
     root = Path(plugin_root)
     if deps is None:
         deps = default_recovery_deps(root)
+
+    busy_fn = deps.get("busy_reason")
+    if callable(busy_fn):
+        try:
+            busy = busy_fn()
+        except Exception:
+            busy = None
+        if busy:
+            return {"ok": False, "action": "busy", "status": "busy", "detail": str(busy)[:200]}
 
     try:
         port = int(deps["ensure_port"]() or 0)

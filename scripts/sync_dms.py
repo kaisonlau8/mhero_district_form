@@ -25,7 +25,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="DMS 数据同步控制台 — 数据中台任务执行器")
     parser.add_argument(
         "--dataset",
-        choices=("maintenance_reminders", "accident_repair_orders", "district_reports", "all"),
+        choices=(
+            "maintenance_reminders",
+            "accident_repair_orders",
+            "customer_vehicle_relations",
+            "district_reports",
+            "all",
+        ),
         default="",
         help="要同步的数据集",
     )

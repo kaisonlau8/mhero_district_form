@@ -21,7 +21,14 @@ from pathlib import Path
 from typing import Any, Optional
 
 from dotenv import load_dotenv
-from playwright.sync_api import Error, Page, sync_playwright
+try:
+    from playwright.sync_api import Error, Page, sync_playwright
+except ImportError:  # pragma: no cover - allow offline unit tests without playwright
+    Page = Any  # type: ignore[assignment,misc]
+    sync_playwright = None  # type: ignore[assignment]
+
+    class Error(Exception):  # type: ignore[no-redef]
+        pass
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 PLUGIN_ROOT = SCRIPT_DIR.parent
@@ -31,15 +38,13 @@ load_dotenv(PLUGIN_ROOT / ".env")
 from dfmc_browser_utils import (  # noqa: E402
     DEFAULT_TARGET_URL,
     acquire_export_lock,
+    close_owned_export_session,
     connect_browser_over_cdp,
     ensure_cdp_browser_running,
     find_dms_page,
     goto_dms_route,
     get_default_state_file,
-    get_export_lock_path,
     get_session_home,
-    hard_refresh_dms,
-    release_export_lock,
 )
 from pipeline_fallback import format_crawl_error  # noqa: E402
 from time_utils import beijing_now, beijing_strftime, ensure_beijing_tz  # noqa: E402
@@ -451,6 +456,7 @@ def crawl(
     quarter: int | None = None,
     output_dir: Path | None = None,
     dry_run: bool = False,
+    lock_wait: float = 600.0,
 ) -> dict[str, Any]:
     settings = load_settings()
     year = int(year or settings["year"])
@@ -473,79 +479,73 @@ def crawl(
 
     lock = None
     try:
+        # Acquire lock before attaching CDP so keepalive and concurrent crawlers cannot collide.
+        lock = acquire_export_lock(
+            PLUGIN_ROOT,
+            CRAWLER_OWNER,
+            timeout_seconds=lock_wait,
+            schedule_id="district-form",
+        )
         with sync_playwright() as pw:
             browser = connect_browser_over_cdp(pw, cdp_port)
             context = browser.contexts[0]
             context.set_default_timeout(15_000)
-            # Register before touching DMS page so keepalive cannot refresh mid-prep.
-            lock = acquire_export_lock(
-                PLUGIN_ROOT, CRAWLER_OWNER, schedule_id="district-form"
-            )
-            try:
-                page = find_dms_page(context)
-                if page is None:
-                    page = context.new_page()
-                    page.goto(DEFAULT_TARGET_URL, wait_until="domcontentloaded", timeout=20_000)
-                    page.wait_for_timeout(1500)
-                validate_logged_in(page)
+            page = find_dms_page(context)
+            if page is None:
+                page = context.new_page()
+                page.goto(DEFAULT_TARGET_URL, wait_until="domcontentloaded", timeout=20_000)
+                page.wait_for_timeout(1500)
+            validate_logged_in(page)
 
-                if dry_run:
-                    status = "dry_run"
-                else:
-                    # Clear previous source workbooks so report build only sees this run.
-                    for old in out_dir.glob("*"):
-                        if old.name.startswith("crawl_manifest"):
-                            continue
-                        if old.suffix.lower() in {".xlsx", ".xls", ".csv", ".crdownload"} or old.name.startswith("~$"):
-                            try:
-                                old.unlink()
-                            except OSError:
-                                pass
-                    cdp_session = context.new_cdp_session(page)
-                    set_download_dir(cdp_session, out_dir)
-                    p1 = crawl_simple_export(
-                        page,
-                        route=ROUTE_REMINDER,
-                        title="保养提醒任务",
-                        export_texts=["Export", "导出"],
-                        save_prefix="保养提醒任务列表",
-                        output_dir=out_dir,
-                    )
-                    p2 = crawl_simple_export(
-                        page,
-                        route=ROUTE_STOCK,
-                        title="门店库存查询",
-                        export_texts=["导出", "Export"],
-                        save_prefix="门店备件库存导出",
-                        output_dir=out_dir,
-                    )
-                    service_files = crawl_service_reports(
-                        page, year=year, quarter=quarter, output_dir=out_dir
-                    )
-                    for path in (p1, p2, *service_files.values()):
-                        if path:
-                            files[path.name] = str(path)
-                    expected = 7
-                    status = "ok" if len(files) >= expected else "partial"
-            finally:
-                release_export_lock(lock, owner=CRAWLER_OWNER, plugin_root=PLUGIN_ROOT)
+            if dry_run:
+                status = "dry_run"
+            else:
+                # Clear previous source workbooks so report build only sees this run.
+                for old in out_dir.glob("*"):
+                    if old.name.startswith("crawl_manifest"):
+                        continue
+                    if old.suffix.lower() in {".xlsx", ".xls", ".csv", ".crdownload"} or old.name.startswith("~$"):
+                        try:
+                            old.unlink()
+                        except OSError:
+                            pass
+                cdp_session = context.new_cdp_session(page)
+                set_download_dir(cdp_session, out_dir)
+                p1 = crawl_simple_export(
+                    page,
+                    route=ROUTE_REMINDER,
+                    title="保养提醒任务",
+                    export_texts=["Export", "导出"],
+                    save_prefix="保养提醒任务列表",
+                    output_dir=out_dir,
+                )
+                p2 = crawl_simple_export(
+                    page,
+                    route=ROUTE_STOCK,
+                    title="门店库存查询",
+                    export_texts=["导出", "Export"],
+                    save_prefix="门店备件库存导出",
+                    output_dir=out_dir,
+                )
+                service_files = crawl_service_reports(
+                    page, year=year, quarter=quarter, output_dir=out_dir
+                )
+                for path in (p1, p2, *service_files.values()):
+                    if path:
+                        files[path.name] = str(path)
+                expected = 7
+                status = "ok" if len(files) >= expected else "partial"
     except Exception as exc:
         error_text = format_crawl_error(exc)
         print(f"Fatal error: {error_text}")
         status = "fatal_error"
-        try:
-            release_export_lock(
-                get_export_lock_path(PLUGIN_ROOT),
-                owner=CRAWLER_OWNER,
-                plugin_root=PLUGIN_ROOT,
-            )
-        except Exception:
-            pass
     finally:
-        try:
-            hard_refresh_dms(PLUGIN_ROOT, label="post-crawl")
-        except Exception as exc:
-            print(f"  [WARN] post-crawl hard refresh failed: {exc}")
+        close_owned_export_session(
+            lock,
+            owner=CRAWLER_OWNER,
+            plugin_root=PLUGIN_ROOT,
+            refresh_label="post-crawl",
+        )
 
     manifest = {
         "crawledAt": beijing_strftime("%Y-%m-%d %H:%M:%S"),

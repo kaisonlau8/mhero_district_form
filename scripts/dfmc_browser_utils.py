@@ -22,6 +22,7 @@ Layout under the session home (defaults to the plugin root when unset):
 from __future__ import annotations
 
 import base64
+import fcntl
 import json
 import os
 import re
@@ -36,7 +37,14 @@ from typing import Any, Optional
 from urllib.parse import quote, urlparse
 from zoneinfo import ZoneInfo
 
-from playwright.sync_api import Browser, Error, Playwright
+try:
+    from playwright.sync_api import Browser, Error, Playwright
+except ImportError:  # pragma: no cover - allow lightweight offline unit tests without playwright
+    Browser = Any  # type: ignore[assignment,misc]
+    Playwright = Any  # type: ignore[assignment,misc]
+
+    class Error(Exception):  # type: ignore[no-redef]
+        pass
 
 
 DEFAULT_TARGET_URL = "https://m-dms.dfmc.com.cn"
@@ -439,14 +447,40 @@ def unregister_crawl(plugin_root: Path, owner: str = "") -> None:
     if isinstance(active, dict):
         active_owner = str(active.get("owner") or "")
         active_pid = int(active.get("pid") or 0)
-        if owner and active_owner and active_owner != owner and active_pid and process_is_running(active_pid):
-            return
+        if owner and active_pid > 0 and process_is_running(active_pid):
+            if active_pid != os.getpid() or (active_owner and active_owner != owner):
+                return
         sid = str(active.get("scheduleId") or "")
         if sid and sid not in done:
             done.append(sid)
         registry["completedToday"] = {"date": today, "ids": done}
     registry["active"] = None
     save_crawl_registry(plugin_root, registry)
+
+
+def active_crawl_block_reason(plugin_root: Path, *, ignore_pid: int = 0) -> Optional[str]:
+    """Return a block reason only when another live process currently holds export_lock or crawl registration."""
+    lock_file = get_export_lock_path(plugin_root)
+    if lock_file.exists():
+        payload = _read_lock_payload(lock_file)
+        holder_pid = int(payload.get("pid") or 0)
+        if _lock_is_active(payload) and not (ignore_pid > 0 and holder_pid == ignore_pid):
+            holder = payload.get("owner") or "unknown"
+            return f"export_lock:{holder}"
+
+    registry = load_crawl_registry(plugin_root)
+    active = registry.get("active")
+    if isinstance(active, dict) and active:
+        pid = int(active.get("pid") or 0)
+        if pid <= 0 or process_is_running(pid):
+            if not (ignore_pid > 0 and pid == ignore_pid):
+                owner = active.get("owner") or "unknown"
+                sid = active.get("scheduleId") or ""
+                return f"registered:{owner}" + (f"/{sid}" if sid else "")
+        else:
+            registry["active"] = None
+            save_crawl_registry(plugin_root, registry)
+    return None
 
 
 def refresh_block_reason(plugin_root: Path) -> Optional[str]:
@@ -786,6 +820,24 @@ def _lock_is_active(payload: dict[str, Any]) -> bool:
     return bool(payload)
 
 
+def _export_mutex_guard(lock_file: Path):
+    """Kernel flock guard serializing inspection and updates to exporting.lock."""
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _guard():
+        lock_file.parent.mkdir(parents=True, exist_ok=True)
+        guard_path = lock_file.parent / ".exporting.flock"
+        with guard_path.open("a+", encoding="utf-8") as fh:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+    return _guard()
+
+
 def acquire_export_lock(
     plugin_root: Path,
     owner: str,
@@ -807,68 +859,97 @@ def acquire_export_lock(
     lock_file = get_export_lock_path(plugin_root)
     deadline = time.monotonic() + max(timeout_seconds, 0)
     while True:
-        payload = _read_lock_payload(lock_file) if lock_file.exists() else {}
-        if lock_file.exists() and _lock_is_active(payload):
-            holder = payload.get("owner") or "unknown"
-            holder_pid = int(payload.get("pid") or 0)
-            if timeout_seconds <= 0 or time.monotonic() >= deadline:
-                raise RuntimeError(
-                    f"DMS session is busy: lock held by '{holder}' (pid={holder_pid}). "
-                    "Wait for the other crawler to finish, or remove stale lock: "
-                    f"{lock_file}"
+        with _export_mutex_guard(lock_file):
+            payload = _read_lock_payload(lock_file) if lock_file.exists() else {}
+            if lock_file.exists() and _lock_is_active(payload):
+                holder = payload.get("owner") or "unknown"
+                holder_pid = int(payload.get("pid") or 0)
+                if holder_pid != os.getpid():
+                    if timeout_seconds <= 0 or time.monotonic() >= deadline:
+                        raise RuntimeError(
+                            f"DMS session is busy: lock held by '{holder}' (pid={holder_pid}). "
+                            "Wait for the other crawler to finish, or remove stale lock: "
+                            f"{lock_file}"
+                        )
+                    busy_holder = holder
+                else:
+                    busy_holder = ""
+            else:
+                busy_holder = ""
+
+            if not busy_holder:
+                lock_file.parent.mkdir(parents=True, exist_ok=True)
+                lock_file.write_text(
+                    json.dumps(
+                        {
+                            "owner": owner,
+                            "pid": os.getpid(),
+                            "acquiredAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                    + "\n",
+                    encoding="utf-8",
                 )
-            print(f"  Session busy ({holder}), waiting for lock...")
-            time.sleep(poll_interval)
-            continue
+                try:
+                    active = register_crawl(plugin_root, owner, schedule_id=schedule_id)
+                    sid = active.get("scheduleId") or ""
+                    print(f"  Crawl registered: owner={owner}" + (f" schedule={sid}" if sid else ""))
+                except Exception as exc:
+                    print(f"  [WARN] crawl register failed: {exc}")
+                return lock_file
 
-        # Stale or missing — take ownership
-        lock_file.parent.mkdir(parents=True, exist_ok=True)
-        lock_file.write_text(
-            json.dumps(
-                {
-                    "owner": owner,
-                    "pid": os.getpid(),
-                    "acquiredAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-                },
-                ensure_ascii=False,
-                indent=2,
-            )
-            + "\n",
-            encoding="utf-8",
-        )
-        try:
-            active = register_crawl(plugin_root, owner, schedule_id=schedule_id)
-            sid = active.get("scheduleId") or ""
-            print(f"  Crawl registered: owner={owner}" + (f" schedule={sid}" if sid else ""))
-        except Exception as exc:
-            print(f"  [WARN] crawl register failed: {exc}")
-        return lock_file
+        print(f"  Session busy ({busy_holder}), waiting for lock...")
+        time.sleep(poll_interval)
 
 
-def release_export_lock(lock_file: Path, *, owner: str = "", plugin_root: Optional[Path] = None) -> None:
-    """Release the session busy lock if we still own it (or owner check skipped)."""
+def release_export_lock(lock_file: Optional[Path], *, owner: str = "", plugin_root: Optional[Path] = None) -> None:
+    """Release the session busy lock only if owned by this process (or when forced with owner='')."""
+    if lock_file is None:
+        return
     root = plugin_root
-    if root is None and lock_file is not None:
+    if root is None:
         # exporting.lock lives in <session>/.runtime/
         try:
             root = lock_file.resolve().parent.parent
         except Exception:
             root = None
 
-    if lock_file.exists():
-        if owner:
-            payload = _read_lock_payload(lock_file)
-            current_owner = str(payload.get("owner") or "")
-            current_pid = int(payload.get("pid") or 0)
-            if current_owner and current_owner != owner and current_pid and process_is_running(current_pid):
-                return
-        lock_file.unlink(missing_ok=True)
+    with _export_mutex_guard(lock_file):
+        if lock_file.exists():
+            if owner:
+                payload = _read_lock_payload(lock_file)
+                current_owner = str(payload.get("owner") or "")
+                current_pid = int(payload.get("pid") or 0)
+                if current_pid > 0 and process_is_running(current_pid):
+                    if current_pid != os.getpid() or (current_owner and current_owner != owner):
+                        return
+            lock_file.unlink(missing_ok=True)
 
-    if root is not None:
-        try:
-            unregister_crawl(root, owner=owner)
-        except Exception as exc:
-            print(f"  [WARN] crawl unregister failed: {exc}")
+        if root is not None:
+            try:
+                unregister_crawl(root, owner=owner)
+            except Exception as exc:
+                print(f"  [WARN] crawl unregister failed: {exc}")
+
+
+def close_owned_export_session(
+    lock_file: Optional[Path],
+    *,
+    owner: str,
+    plugin_root: Path,
+    refresh_label: str = "post-crawl",
+) -> None:
+    """Refresh the shared DMS tab ONLY if we acquired lock_file, BEFORE releasing lock_file."""
+    if lock_file is None:
+        return
+    try:
+        hard_refresh_dms(plugin_root, label=refresh_label)
+    except Exception as exc:
+        print(f"  [WARN] {refresh_label} hard refresh failed: {exc}")
+    finally:
+        release_export_lock(lock_file, owner=owner, plugin_root=plugin_root)
 
 
 def recover_browser_state(state_file: Path, plugin_root: Path) -> Optional[int]:

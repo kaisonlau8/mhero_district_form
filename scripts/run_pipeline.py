@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -140,121 +141,147 @@ def run_pipeline(
         "maxAttempts": max_attempts,
     }
     try:
-        if not skip_crawl:
-            if dry_run:
-                print("[pipeline] attempt 1/1 dry-run")
-                crawl_result = crawl(year=year, quarter=quarter, output_dir=download_dir, dry_run=True)
-                result["crawl"] = crawl_result
-                result["attempt"] = 1
-                result["status"] = "dry_run"
-                print("[pipeline] final status=dry_run attempts=1")
-                return _persist_and_notify(result, dry_run=True, skip_notify=True)
+        from dms_hub import acquire_hub_sync_lock, export_store_regions, get_dms_data_dir, publish_from_district_download
+    except Exception:
+        acquire_hub_sync_lock = None  # type: ignore[assignment]
+        export_store_regions = None  # type: ignore[assignment]
+        get_dms_data_dir = None  # type: ignore[assignment]
+        publish_from_district_download = None  # type: ignore[assignment]
 
-            crawl_result: dict = {}
-            for attempt in range(1, max_attempts + 1):
-                print(f"[pipeline] attempt {attempt}/{max_attempts}")
-                try:
-                    crawl_result = crawl(
-                        year=year,
-                        quarter=quarter,
-                        output_dir=download_dir,
-                        dry_run=False,
-                    )
-                except Exception as exc:
-                    crawl_result = {
-                        "status": "fatal_error",
-                        "error": format_crawl_error(exc),
-                        "year": year,
-                        "quarter": quarter,
-                        "files": {},
-                        "fileCount": 0,
-                    }
-                    print(f"Fatal error: {crawl_result['error']}")
-                if not isinstance(crawl_result, dict):
-                    crawl_result = {
-                        "status": "fatal_error",
-                        "error": "crawl returned no manifest",
-                        "fileCount": 0,
-                        "files": {},
-                    }
-                result["crawl"] = crawl_result
-                result["attempt"] = attempt
-                status = str(crawl_result.get("status") or "")
-                if status in {"ok", "partial"}:
-                    if status == "partial":
-                        print("[WARN] crawl partial, still attempting report build")
-                    break
+    sync_guard = (
+        acquire_hub_sync_lock(get_dms_data_dir(PLUGIN_ROOT), timeout_seconds=900.0)
+        if (not skip_crawl and not dry_run and acquire_hub_sync_lock is not None and get_dms_data_dir is not None)
+        else nullcontext()
+    )
 
-                err = redact_text(str(crawl_result.get("error") or status))[:500]
-                retry = will_retry_crawl(
-                    attempt=attempt,
-                    max_attempts=max_attempts,
-                    crawl=crawl_result,
-                )
-                if not retry:
-                    print(f"[pipeline] attempt {attempt}/{max_attempts} failed: {err} (no retry)")
-                    result["status"] = f"crawl_{status}"
-                    result["error"] = err
-                    print(f"[pipeline] final status={result['status']} attempts={attempt}")
-                    return _persist_and_notify(result, dry_run=False, skip_notify=skip_notify)
+    try:
+        with sync_guard:
+            if not skip_crawl:
+                if dry_run:
+                    print("[pipeline] attempt 1/1 dry-run")
+                    crawl_result = crawl(year=year, quarter=quarter, output_dir=download_dir, dry_run=True)
+                    result["crawl"] = crawl_result
+                    result["attempt"] = 1
+                    result["status"] = "dry_run"
+                    print("[pipeline] final status=dry_run attempts=1")
+                    return _persist_and_notify(result, dry_run=True, skip_notify=True)
 
-                print(f"[pipeline] attempt {attempt}/{max_attempts} failed: {err} (recoverable, will retry)")
-                recover_fn = recover if recover is not None else recover_dms_session
-                try:
-                    recovery = _normalize_recovery(recover_fn(PLUGIN_ROOT))
-                except Exception as exc:
-                    recovery = _normalize_recovery(
-                        {
-                            "ok": False,
-                            "action": "recover",
-                            "status": "error",
-                            "detail": format_crawl_error(exc),
+                crawl_result: dict = {}
+                for attempt in range(1, max_attempts + 1):
+                    print(f"[pipeline] attempt {attempt}/{max_attempts}")
+                    try:
+                        crawl_result = crawl(
+                            year=year,
+                            quarter=quarter,
+                            output_dir=download_dir,
+                            dry_run=False,
+                        )
+                    except Exception as exc:
+                        crawl_result = {
+                            "status": "fatal_error",
+                            "error": format_crawl_error(exc),
+                            "year": year,
+                            "quarter": quarter,
+                            "files": {},
+                            "fileCount": 0,
                         }
+                        print(f"Fatal error: {crawl_result['error']}")
+                    if not isinstance(crawl_result, dict):
+                        crawl_result = {
+                            "status": "fatal_error",
+                            "error": "crawl returned no manifest",
+                            "fileCount": 0,
+                            "files": {},
+                        }
+                    result["crawl"] = crawl_result
+                    result["attempt"] = attempt
+                    status = str(crawl_result.get("status") or "")
+                    if status in {"ok", "partial"}:
+                        if status == "partial":
+                            print("[WARN] crawl partial, still attempting report build")
+                        break
+
+                    err = redact_text(str(crawl_result.get("error") or status))[:500]
+                    retry = will_retry_crawl(
+                        attempt=attempt,
+                        max_attempts=max_attempts,
+                        crawl=crawl_result,
                     )
-                result["recovery"] = recovery
-                print(
-                    f"[pipeline] recovery action={recovery['action']} "
-                    f"status={recovery['status']} detail={recovery['detail']}"
-                )
-                if not should_retry_after_recovery(
-                    crawl=crawl_result,
-                    recovery=recovery,
-                    attempt=attempt,
-                    max_attempts=max_attempts,
-                ):
-                    print("[pipeline] recovery unusable; not retrying")
-                    result["status"] = f"crawl_{status}"
-                    result["error"] = (
-                        f"{err}; recovery unusable: action={recovery['action']} "
+                    if not retry:
+                        print(f"[pipeline] attempt {attempt}/{max_attempts} failed: {err} (no retry)")
+                        result["status"] = f"crawl_{status}"
+                        result["error"] = err
+                        print(f"[pipeline] final status={result['status']} attempts={attempt}")
+                        return _persist_and_notify(result, dry_run=False, skip_notify=skip_notify)
+
+                    print(f"[pipeline] attempt {attempt}/{max_attempts} failed: {err} (recoverable, will retry)")
+                    recover_fn = recover if recover is not None else recover_dms_session
+                    try:
+                        recovery = _normalize_recovery(recover_fn(PLUGIN_ROOT))
+                    except Exception as exc:
+                        recovery = _normalize_recovery(
+                            {
+                                "ok": False,
+                                "action": "recover",
+                                "status": "error",
+                                "detail": format_crawl_error(exc),
+                            }
+                        )
+                    result["recovery"] = recovery
+                    print(
+                        f"[pipeline] recovery action={recovery['action']} "
                         f"status={recovery['status']} detail={recovery['detail']}"
                     )
-                    print(f"[pipeline] final status={result['status']} attempts={attempt}")
+                    if not should_retry_after_recovery(
+                        crawl=crawl_result,
+                        recovery=recovery,
+                        attempt=attempt,
+                        max_attempts=max_attempts,
+                    ):
+                        print("[pipeline] recovery unusable; not retrying")
+                        result["status"] = f"crawl_{status}"
+                        result["error"] = (
+                            f"{err}; recovery unusable: action={recovery['action']} "
+                            f"status={recovery['status']} detail={recovery['detail']}"
+                        )
+                        print(f"[pipeline] final status={result['status']} attempts={attempt}")
+                        return _persist_and_notify(result, dry_run=False, skip_notify=skip_notify)
+
+                    if not recovery["ok"]:
+                        print(
+                            "[pipeline] recovery unusable; still retrying transient "
+                            "page-load failure with a fresh crawl"
+                        )
+
+                    result["status"] = "retrying"
+                    result["error"] = err
+                    _persist_and_notify(result, dry_run=False, skip_notify=True, will_retry=True)
+                    if backoff > 0:
+                        print(f"[pipeline] backoff {backoff:g}s before attempt {attempt + 1}")
+                        time.sleep(backoff)
+                else:
+                    status = str((crawl_result or {}).get("status") or "fatal_error")
+                    result["status"] = f"crawl_{status}"
+                    result["error"] = redact_text(str((crawl_result or {}).get("error") or "crawl failed"))[:500]
+                    print(f"[pipeline] final status={result['status']} attempts={result.get('attempt')}")
                     return _persist_and_notify(result, dry_run=False, skip_notify=skip_notify)
 
-                if not recovery["ok"]:
-                    print(
-                        "[pipeline] recovery unusable; still retrying transient "
-                        "page-load failure with a fresh crawl"
-                    )
+                if str(crawl_result.get("status") or "") not in {"ok", "partial"}:
+                    result["status"] = f"crawl_{crawl_result.get('status')}"
+                    result["error"] = redact_text(str(crawl_result.get("error") or ""))[:500]
+                    print(f"[pipeline] final status={result['status']} attempts={result.get('attempt')}")
+                    return _persist_and_notify(result, dry_run=False, skip_notify=skip_notify)
 
-                result["status"] = "retrying"
-                result["error"] = err
-                _persist_and_notify(result, dry_run=False, skip_notify=True, will_retry=True)
-                if backoff > 0:
-                    print(f"[pipeline] backoff {backoff:g}s before attempt {attempt + 1}")
-                    time.sleep(backoff)
-            else:
-                status = str((crawl_result or {}).get("status") or "fatal_error")
-                result["status"] = f"crawl_{status}"
-                result["error"] = redact_text(str((crawl_result or {}).get("error") or "crawl failed"))[:500]
-                print(f"[pipeline] final status={result['status']} attempts={result.get('attempt')}")
-                return _persist_and_notify(result, dry_run=False, skip_notify=skip_notify)
-
-            if str(crawl_result.get("status") or "") not in {"ok", "partial"}:
-                result["status"] = f"crawl_{crawl_result.get('status')}"
-                result["error"] = redact_text(str(crawl_result.get("error") or ""))[:500]
-                print(f"[pipeline] final status={result['status']} attempts={result.get('attempt')}")
-                return _persist_and_notify(result, dry_run=False, skip_notify=skip_notify)
+            # 采集完成后立即将已下载的有效 DMS 源表发布到数据中台（即使后续某张子表缺表导致报表合成失败，保养提醒等已成功下载的数据也能及时更新）
+            if publish_from_district_download is not None:
+                try:
+                    hub_pub = publish_from_district_download(download_dir, plugin_root=PLUGIN_ROOT)
+                    result["dms_hub"] = {
+                        "ok": hub_pub.get("ok", False),
+                        "count": len(hub_pub.get("published") or {}),
+                    }
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[WARN] dms_hub pre-report publish failed: {exc}")
 
         # --- 报表引擎：MHERO_REPORT_ENGINE=reportdb → 入库 + 系统计算 + 系统导出日报（不再用 Excel 模板公式）；默认 excel（旧路径）---
         engine = os.getenv("MHERO_REPORT_ENGINE", "excel").strip().lower()
@@ -285,15 +312,12 @@ def run_pipeline(
                 result["reportdb"] = {"ok": False, "error": str(exc)}
                 print(f"[WARN] reportdb ingest failed: {exc}")
         # --- /reportdb ---
-        # --- 数据中台发布钩子：将本次下载的 7 份 DMS 源表与门店区域映射同步写入中台目录 ---
-        try:
-            from dms_hub import publish_from_district_download
-
-            hub_pub = publish_from_district_download(download_dir, plugin_root=PLUGIN_ROOT)
-            result["dms_hub"] = {"ok": hub_pub.get("ok", False), "count": len(hub_pub.get("published") or {})}
-        except Exception as exc:  # noqa: BLE001
-            print(f"[WARN] dms_hub publish failed: {exc}")
-        # --- /dms_hub ---
+        # --- reportdb 入库后同步刷新一次门店区域归属快照 ---
+        if export_store_regions is not None:
+            try:
+                export_store_regions(plugin_root=PLUGIN_ROOT)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[WARN] store_regions export failed: {exc}")
     except Exception as exc:
         result["status"] = "error"
         result["error"] = redact_text(str(exc))[:500]

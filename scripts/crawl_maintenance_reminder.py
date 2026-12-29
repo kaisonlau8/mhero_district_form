@@ -21,15 +21,13 @@ load_dotenv(PLUGIN_ROOT / ".env")
 from dfmc_browser_utils import (  # noqa: E402
     DEFAULT_TARGET_URL,
     acquire_export_lock,
+    close_owned_export_session,
     connect_browser_over_cdp,
     ensure_cdp_browser_running,
     find_dms_page,
     get_default_state_file,
-    get_export_lock_path,
     get_session_home,
     goto_dms_route,
-    hard_refresh_dms,
-    release_export_lock,
 )
 from pipeline_fallback import format_crawl_error  # noqa: E402
 from time_utils import beijing_strftime, ensure_beijing_tz  # noqa: E402
@@ -178,6 +176,7 @@ def crawl(
     dry_run: bool = False,
     schedule_id: str | None = None,
     plugin_root: Path | None = None,
+    lock_wait: float = 600.0,
 ) -> dict[str, Any]:
     from playwright.sync_api import sync_playwright
 
@@ -196,47 +195,47 @@ def crawl(
 
     lock_file = None
     try:
+        lock_file = acquire_export_lock(
+            root,
+            CRAWLER_OWNER,
+            timeout_seconds=lock_wait,
+            schedule_id=schedule_id or "",
+        )
         with sync_playwright() as pw:
             browser = connect_browser_over_cdp(pw, cdp_port)
             context = browser.contexts[0]
             context.set_default_timeout(15_000)
-            lock_file = acquire_export_lock(root, CRAWLER_OWNER, schedule_id=schedule_id)
-            try:
-                page = find_dms_page(context)
-                if page is None:
-                    page = context.new_page()
-                    page.goto(DEFAULT_TARGET_URL, wait_until="domcontentloaded", timeout=15_000)
+            page = find_dms_page(context)
+            if page is None:
+                page = context.new_page()
+                page.goto(DEFAULT_TARGET_URL, wait_until="domcontentloaded", timeout=15_000)
+                page.wait_for_timeout(2_000)
+
+            _validate_logged_in(page)
+            goto_dms_route(page, REMINDER_ROUTE)
+
+            if dry_run:
+                status = "dry_run"
+            else:
+                cdp_session = context.new_cdp_session(page)
+                _click_query(page)
+                filepath = _click_export_and_capture(page, cdp_session, out_dir)
+                status = "ok" if filepath else "no_file"
+                if not filepath:
                     page.wait_for_timeout(2_000)
-
-                _validate_logged_in(page)
-                goto_dms_route(page, REMINDER_ROUTE)
-
-                if dry_run:
-                    status = "dry_run"
-                else:
-                    cdp_session = context.new_cdp_session(page)
-                    _click_query(page)
                     filepath = _click_export_and_capture(page, cdp_session, out_dir)
-                    status = "ok" if filepath else "no_file"
-                    if not filepath:
-                        page.wait_for_timeout(2_000)
-                        filepath = _click_export_and_capture(page, cdp_session, out_dir)
-                        status = "retried_ok" if filepath else "retry_failed"
-            finally:
-                release_export_lock(lock_file, owner=CRAWLER_OWNER, plugin_root=root)
+                    status = "retried_ok" if filepath else "retry_failed"
     except Exception as exc:
         error_text = format_crawl_error(exc)
         print(f"Fatal error: {error_text}")
         status = "fatal_error"
-        try:
-            release_export_lock(get_export_lock_path(root), owner=CRAWLER_OWNER, plugin_root=root)
-        except Exception:
-            pass
     finally:
-        try:
-            hard_refresh_dms(root, label="post-reminder-sync")
-        except Exception as exc:
-            print(f"  [WARN] post-sync hard refresh failed: {exc}")
+        close_owned_export_session(
+            lock_file,
+            owner=CRAWLER_OWNER,
+            plugin_root=root,
+            refresh_label="post-reminder-sync",
+        )
 
     return {
         "crawledAt": beijing_strftime("%Y-%m-%d %H:%M:%S"),

@@ -106,7 +106,9 @@ DEFAULT_TEMPLATE_PATH = PLUGIN_ROOT / "app" / "assets" / "report_template.xlsx"
 TEMPLATE_BACKUP_DIR = PLUGIN_ROOT / "app" / "assets" / "template_backups"
 
 _pipeline_lock = threading.Lock()
+_pipeline_seq = 0
 _pipeline_state: dict[str, Any] = {
+    "_seq": 0,
     "running": False,
     "dataset": "",
     "label": "",
@@ -127,6 +129,7 @@ _SYNC_LABELS = {
     "district_reports": "区域日报与售后源表",
     "maintenance_reminders": "保养提醒任务",
     "accident_repair_orders": "事故维修工单",
+    "customer_vehicle_relations": "客户车辆关系",
 }
 
 
@@ -154,16 +157,54 @@ def _watchdog_disabled() -> bool:
 
 
 # ------------------------------------------------------------------ DMS 会话与保活管理
-def _runtime_dir() -> Path:
-    return get_runtime_dir(PLUGIN_ROOT)
+def _session_home(*, create: bool = False) -> Path:
+    try:
+        home = Path(get_session_home(PLUGIN_ROOT))
+        if create:
+            home.mkdir(parents=True, exist_ok=True)
+        return home
+    except OSError:
+        fallback = PLUGIN_ROOT.resolve()
+        if create:
+            fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
 
 
-def _browser_profile_dir() -> Path:
-    return get_browser_profile_dir(PLUGIN_ROOT)
+def _runtime_dir(*, create: bool = False) -> Path:
+    rdir = _session_home(create=create) / ".runtime"
+    if create:
+        rdir.mkdir(parents=True, exist_ok=True)
+    return rdir
+
+
+def _browser_profile_dir(*, create: bool = False) -> Path:
+    pdir = _session_home(create=create) / ".browser-profile"
+    if create:
+        pdir.mkdir(parents=True, exist_ok=True)
+    return pdir
+
+
+def _state_file(*, create: bool = False) -> Path:
+    return _runtime_dir(create=create) / "browser-state.json"
+
+
+def _safe_load_session_monitor() -> dict[str, Any]:
+    path = _runtime_dir(create=False) / "session_monitor.json"
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    try:
+        return load_session_monitor(PLUGIN_ROOT)
+    except Exception:
+        return {}
 
 
 def _find_existing_browser() -> dict[str, Any] | None:
-    profile_dir = str(_browser_profile_dir())
+    profile_dir = str(_browser_profile_dir(create=False))
     try:
         result = subprocess.run(
             ["ps", "-eo", "pid,args"],
@@ -198,7 +239,7 @@ def _find_existing_browser() -> dict[str, Any] | None:
 
 
 def _load_browser_state() -> dict[str, Any] | None:
-    state_file = get_default_state_file(PLUGIN_ROOT)
+    state_file = _state_file(create=False)
     if not state_file.exists():
         return _find_existing_browser()
     try:
@@ -213,10 +254,16 @@ def _load_browser_state() -> dict[str, Any] | None:
 
     recovered = _find_existing_browser()
     if recovered:
-        write_browser_state(state_file, recovered)
+        try:
+            write_browser_state(_state_file(create=True), recovered)
+        except OSError:
+            pass
         return recovered
 
-    rec_port = recover_browser_state(state_file, PLUGIN_ROOT)
+    try:
+        rec_port = recover_browser_state(state_file, PLUGIN_ROOT)
+    except OSError:
+        rec_port = None
     if rec_port and state_file.exists():
         try:
             return read_browser_state(state_file)
@@ -262,20 +309,19 @@ def _detect_available_browsers() -> list[dict[str, Any]]:
 
 
 def _load_keepalive_runtime() -> dict[str, Any]:
-    path = _runtime_dir() / "keepalive-state.json"
-    if path.exists():
-        try:
+    path = _runtime_dir(create=False) / "keepalive-state.json"
+    try:
+        if path.exists():
             data = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 return data
-        except Exception:
-            pass
+    except Exception:
+        pass
     return {}
 
 
 def _save_keepalive_runtime(data: dict[str, Any]) -> None:
-    path = _runtime_dir() / "keepalive-state.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path = _runtime_dir(create=True) / "keepalive-state.json"
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
@@ -338,7 +384,7 @@ def _get_keepalive_info(browser: dict[str, Any] | None = None) -> dict[str, Any]
             session_hint = str(collect_page_hints(port).get("hint") or "")
         except Exception:
             session_hint = ""
-    monitor = load_session_monitor(PLUGIN_ROOT)
+    monitor = _safe_load_session_monitor()
     monitor_status = str((monitor.get("current") or {}).get("status") or "")
     need_login = (
         last_result == "need_login"
@@ -380,8 +426,11 @@ def _stop_keepalive_process() -> None:
             os.kill(pid, 15)
         except OSError:
             pass
-    path = _runtime_dir() / "keepalive-state.json"
-    path.unlink(missing_ok=True)
+    try:
+        path = _runtime_dir(create=False) / "keepalive-state.json"
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _ensure_keepalive_process(*, allow_launch_browser: bool = False) -> bool:
@@ -406,10 +455,10 @@ def _ensure_keepalive_process(*, allow_launch_browser: bool = False) -> bool:
     if not keepalive_script.is_file():
         return False
     python_bin = _python_bin()
-    log_path = get_keepalive_log_path(PLUGIN_ROOT)
-    rdir = _runtime_dir()
 
     try:
+        rdir = _runtime_dir(create=True)
+        log_path = rdir / "keepalive.log"
         now_ts = int(time.time())
         interval = 300
         rotate_keepalive_log(log_path)
@@ -420,7 +469,7 @@ def _ensure_keepalive_process(*, allow_launch_browser: bool = False) -> bool:
                     "-u",
                     str(keepalive_script),
                     "--state-file",
-                    str(get_default_state_file(PLUGIN_ROOT)),
+                    str(_state_file(create=True)),
                     "--status-file",
                     str(rdir / "keepalive-state.json"),
                 ],
@@ -626,10 +675,14 @@ def _run_pipeline_job(
     else:
         cmd.append("--skip-notify")
 
+    global _pipeline_seq
     label = "使用现有数据生成区域日报" if skip_crawl else "同步数据并生成区域日报"
     with _pipeline_lock:
+        _pipeline_seq += 1
+        my_seq = _pipeline_seq
         _pipeline_state.update(
             {
+                "_seq": my_seq,
                 "running": True,
                 "dataset": "district_reports",
                 "label": label,
@@ -642,16 +695,16 @@ def _run_pipeline_job(
         )
 
     try:
-        with acquire_hub_sync_lock(get_dms_data_dir(PLUGIN_ROOT), timeout_seconds=600.0):
-            with log_path.open("w", encoding="utf-8") as fh:
-                proc = subprocess.run(
-                    cmd,
-                    cwd=str(PLUGIN_ROOT),
-                    stdout=fh,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    env={**os.environ, "TZ": "Asia/Shanghai"},
-                )
+        # 子进程 run_pipeline.py 在需要采集时自行获取 .sync.lock，父进程不再重复持锁以免子进程 flock 阻塞
+        with log_path.open("w", encoding="utf-8") as fh:
+            proc = subprocess.run(
+                cmd,
+                cwd=str(PLUGIN_ROOT),
+                stdout=fh,
+                stderr=subprocess.STDOUT,
+                text=True,
+                env={**os.environ, "TZ": "Asia/Shanghai"},
+            )
         raw_text = log_path.read_text(encoding="utf-8")
         status = "ok" if proc.returncode == 0 else f"exit_{proc.returncode}"
     except Exception as exc:
@@ -664,15 +717,16 @@ def _run_pipeline_job(
         pass
 
     with _pipeline_lock:
-        _pipeline_state.update(
-            {
-                "running": False,
-                "finished_at": beijing_strftime("%Y-%m-%d %H:%M:%S"),
-                "status": status,
-                "summary": _sanitize_ui_text(raw_text[-6000:]),
-                "result": {"ok": status == "ok"},
-            }
-        )
+        if _pipeline_state.get("_seq") == my_seq:
+            _pipeline_state.update(
+                {
+                    "running": False,
+                    "finished_at": beijing_strftime("%Y-%m-%d %H:%M:%S"),
+                    "status": status,
+                    "summary": _sanitize_ui_text(raw_text[-6000:]),
+                    "result": {"ok": status == "ok"},
+                }
+            )
 
 
 def _execute_hub_sync(
@@ -684,11 +738,15 @@ def _execute_hub_sync(
     notify_feishu: bool | None = None,
     if_stale_minutes: float = 0.0,
 ) -> dict[str, Any]:
+    global _pipeline_seq
     label = _SYNC_LABELS.get(dataset, dataset)
     started_at = beijing_strftime("%Y-%m-%d %H:%M:%S")
     with _pipeline_lock:
+        _pipeline_seq += 1
+        my_seq = _pipeline_seq
         _pipeline_state.update(
             {
+                "_seq": my_seq,
                 "running": True,
                 "dataset": dataset,
                 "label": f"同步{label}",
@@ -722,29 +780,31 @@ def _execute_hub_sync(
             err = _sanitize_ui_text(str(res.get("error") or "同步未完成"))
             summary = f"[{finished}] {label}同步异常：{err}"
         with _pipeline_lock:
-            _pipeline_state.update(
-                {
-                    "running": False,
-                    "finished_at": finished,
-                    "status": "ok" if ok else "error",
-                    "summary": summary,
-                    "result": {"ok": ok},
-                }
-            )
+            if _pipeline_state.get("_seq") == my_seq:
+                _pipeline_state.update(
+                    {
+                        "running": False,
+                        "finished_at": finished,
+                        "status": "ok" if ok else "error",
+                        "summary": summary,
+                        "result": {"ok": ok},
+                    }
+                )
         return res
     except Exception as exc:
         finished = beijing_strftime("%Y-%m-%d %H:%M:%S")
         err = _sanitize_ui_text(str(exc))
         with _pipeline_lock:
-            _pipeline_state.update(
-                {
-                    "running": False,
-                    "finished_at": finished,
-                    "status": "error",
-                    "summary": f"[{finished}] {label}执行异常：{err}",
-                    "result": {"ok": False, "error": err},
-                }
-            )
+            if _pipeline_state.get("_seq") == my_seq:
+                _pipeline_state.update(
+                    {
+                        "running": False,
+                        "finished_at": finished,
+                        "status": "error",
+                        "summary": f"[{finished}] {label}执行异常：{err}",
+                        "result": {"ok": False, "error": err},
+                    }
+                )
         return {"ok": False, "dataset": dataset, "error": err}
 
 
@@ -875,7 +935,7 @@ def api_status():
             "latest_summary": pipeline.get("summary") or _latest_manifest_summary(),
             "template": ({"retired": True} if _engine_reportdb() else _template_info()),
             "engine": "reportdb" if _engine_reportdb() else "excel",
-            "session_monitor": keepalive_info.get("session_monitor") or load_session_monitor(PLUGIN_ROOT),
+            "session_monitor": keepalive_info.get("session_monitor") or _safe_load_session_monitor(),
         }
     )
 
@@ -889,7 +949,7 @@ def api_browser_launch():
     existing_port = int((existing_state or {}).get("port") or 0)
     if existing_state and existing_port and cdp_is_ready(existing_port):
         ensure_dms_tab(existing_port)
-        write_browser_state(get_default_state_file(PLUGIN_ROOT), existing_state)
+        write_browser_state(_state_file(create=True), existing_state)
         _ensure_keepalive_process(allow_launch_browser=False)
         return jsonify(
             {
@@ -905,8 +965,7 @@ def api_browser_launch():
         return jsonify({"error": _sanitize_ui_text(str(exc)) or "未找到可用浏览器"}), 400
 
     port = find_free_port()
-    browser_profile_dir = _browser_profile_dir()
-    browser_profile_dir.mkdir(parents=True, exist_ok=True)
+    browser_profile_dir = _browser_profile_dir(create=True)
     cmd = build_shared_chromium_command(browser_executable, port, browser_profile_dir)
 
     try:
@@ -925,7 +984,7 @@ def api_browser_launch():
     if not process_is_running(proc.pid):
         recovered = _find_existing_browser()
         if recovered and cdp_is_ready(int(recovered.get("port") or 0)):
-            write_browser_state(get_default_state_file(PLUGIN_ROOT), recovered)
+            write_browser_state(_state_file(create=True), recovered)
             return jsonify(
                 {
                     "launched": True,
@@ -935,10 +994,8 @@ def api_browser_launch():
             )
         return jsonify({"error": "登录会话启动异常，请检查是否已有登录窗口在运行"}), 500
 
-    rdir = _runtime_dir()
-    rdir.mkdir(parents=True, exist_ok=True)
     write_browser_state(
-        get_default_state_file(PLUGIN_ROOT),
+        _state_file(create=True),
         {
             "port": port,
             "pid": proc.pid,
@@ -953,7 +1010,7 @@ def api_browser_launch():
     if sys.platform == "darwin":
         try:
             subprocess.run(
-                ["osascript", "-e", f'tell application "{browser_executable.stem}" to activate'],
+                ["osascript", "-e", f'tell application "{Path(browser_executable).stem}" to activate'],
                 capture_output=True,
                 timeout=5,
             )
@@ -972,8 +1029,10 @@ def api_browser_launch():
 @app.post("/api/browser/disconnect")
 def api_browser_disconnect():
     _stop_keepalive_process()
-    state_file = get_default_state_file(PLUGIN_ROOT)
-    state_file.unlink(missing_ok=True)
+    try:
+        _state_file(create=False).unlink(missing_ok=True)
+    except OSError:
+        pass
     return jsonify({"disconnected": True})
 
 

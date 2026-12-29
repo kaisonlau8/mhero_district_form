@@ -379,6 +379,7 @@ def test_web_console_v1_api_auth_and_clean_ui_copy(tmp_path: Path, monkeypatch):
         "<td>PID</td>",
         "连接端口",
         "（系统自动同步）",
+        "数据中台",
         "供 VIP",
         "供各系统",
         "▼",
@@ -388,6 +389,7 @@ def test_web_console_v1_api_auth_and_clean_ui_copy(tmp_path: Path, monkeypatch):
     assert "DMS 数据同步控制台" in visible
     assert "保养提醒任务" in visible
     assert "事故维修工单" in visible
+    assert "客户车辆关系" in visible
     assert 'class="ant-select"' in visible
 
     # 5. 开启 SSO 鉴权后，未携带凭证拒绝访问 /api/v1/*，携带服务令牌正常放行
@@ -530,4 +532,131 @@ def test_real_http_end_to_end_midplatform_distribution(tmp_path: Path, monkeypat
             assert acc_data["records"][0]["repair_order_no"] == "RO_E2E_1"
     finally:
         srv.shutdown()
+
+
+def test_customer_vehicle_relations_publish_and_sync(tmp_path: Path, monkeypatch):
+    import dms_hub
+
+    hub_dir = tmp_path / "hub_cv"
+    root = tmp_path / "plugin_cv"
+    root.mkdir()
+    monkeypatch.setenv("MHERO_DMS_DATA_DIR", str(hub_dir))
+
+    def _make_cv_xlsx(path: Path) -> Path:
+        return _make_simple_xlsx(
+            path,
+            ["VIN", "所属门店编码", "交付门店编码", "车主电话", "数据类型"],
+            [
+                ["LDP91700000000101", "MSCHUB002", "MSCHUB007", "13800138001", "个人"],
+                ["LDP91700000000102", "MSCSHS001", "MSCSHS001", "13900139002", "个人"],
+            ],
+        )
+
+    res = dms_hub.sync_dataset(
+        "customer_vehicle_relations",
+        plugin_root=root,
+        crawl_customer_vehicles_fn=lambda *, output_dir=None, schedule_id=None, plugin_root=None: {
+            "status": "ok",
+            "file": str(_make_cv_xlsx(Path(output_dir) / "客户车辆关系_20261229.xlsx")),
+        },
+    )
+    assert res["ok"] is True
+    assert res["meta"]["record_count"] == 2
+    xlsx_out = dms_hub.get_dataset_xlsx_path("customer_vehicle_relations")
+    assert xlsx_out is not None and xlsx_out.is_file()
+
+    # 缺列文件必须拒绝，且保留已发布快照
+    bad_cv = _make_simple_xlsx(tmp_path / "bad_cv.xlsx", ["VIN", "错误列"], [["LDP91700000000999", "X"]])
+    with pytest.raises(ValueError, match="缺少必要列"):
+        dms_hub.publish_customer_vehicles_xlsx(bad_cv)
+    assert dms_hub.load_catalog()["datasets"]["customer_vehicle_relations"]["record_count"] == 2
+
+
+def test_export_lock_pid_isolation_and_close_owned_session_order(tmp_path: Path, monkeypatch):
+    import os
+    import dfmc_browser_utils as utils
+    import dms_hub
+
+    monkeypatch.setenv("DFMC_DMS_SESSION_HOME", str(tmp_path / "session"))
+    root = tmp_path / "plugin"
+    root.mkdir()
+
+    # 1. 未持有锁（lock_file=None）时绝不调用 hard_refresh_dms，也不误删他人锁
+    refresh_calls = []
+    monkeypatch.setattr(
+        utils,
+        "hard_refresh_dms",
+        lambda plugin_root, port=0, *, label="": refresh_calls.append((label, utils.get_export_lock_path(plugin_root).exists())) or "refreshed:ok",
+    )
+    lock_path = utils.get_export_lock_path(root)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    # 模拟父进程（另一个存活的真实 PID，且同名 owner）正在持锁采集
+    other_live_pid = os.getppid()
+    assert other_live_pid != os.getpid()
+    lock_path.write_text(json.dumps({"owner": "dms_data_hub", "pid": other_live_pid}), encoding="utf-8")
+    utils.save_crawl_registry(
+        root,
+        {
+            "active": {"owner": "dms_data_hub", "pid": other_live_pid, "scheduleId": "district-form", "startedAt": "now"},
+            "completedToday": {"date": "2026-12-29", "ids": []},
+        },
+    )
+
+    utils.close_owned_export_session(None, owner="dms_data_hub", plugin_root=root, refresh_label="rejected")
+    assert refresh_calls == []
+    assert lock_path.exists()
+    # 即使显式调用 release_export_lock 且 owner 相同，因 PID 不同也不得误删存活进程的锁或登记
+    utils.release_export_lock(lock_path, owner="dms_data_hub", plugin_root=root)
+    assert lock_path.exists()
+    assert utils.load_crawl_registry(root)["active"]["pid"] == other_live_pid
+
+    # 2. 自己持锁时，必须先完成 hard_refresh_dms（期间锁仍在），最后才释放锁
+    lock_path.unlink()
+    my_lock = utils.acquire_export_lock(root, "dms_data_hub")
+    assert my_lock.exists()
+    utils.close_owned_export_session(my_lock, owner="dms_data_hub", plugin_root=root, refresh_label="owned")
+    # 刷新执行瞬间，exporting.lock 必须仍然存在（True），刷新结束后已被清理（False）
+    assert refresh_calls == [("owned", True)]
+    assert not my_lock.exists()
+
+    # 3. acquire_hub_sync_lock 同线程可重入，跨线程互斥
+    hub_dir = tmp_path / "hub_reentrant"
+    with dms_hub.acquire_hub_sync_lock(hub_dir, timeout_seconds=2.0):
+        with dms_hub.acquire_hub_sync_lock(hub_dir, timeout_seconds=2.0):
+            assert (hub_dir / ".sync.lock").exists()
+
+
+def test_auto_login_allows_pipeline_retry_during_quiet_window_but_blocks_keepalive(tmp_path: Path, monkeypatch):
+    import os
+    import dfmc_browser_utils as utils
+    import dms_auto_login
+
+    monkeypatch.setenv("DFMC_DMS_SESSION_HOME", str(tmp_path / "session"))
+    root = tmp_path / "plugin"
+    root.mkdir()
+
+    env_file = tmp_path / "dms-login.env"
+    env_file.write_text("DMS_AUTO_LOGIN=1\nDMS_LOGIN_USERNAME=u1\nDMS_LOGIN_PASSWORD=secretpw\n", encoding="utf-8")
+    monkeypatch.setattr(dms_auto_login, "ENV_FILE", env_file)
+    # 强制处于 08:25-09:15 静默窗口 + 时刻表阻塞期
+    monkeypatch.setattr(dms_auto_login, "_in_hard_quiet", lambda: True)
+    monkeypatch.setattr(utils, "refresh_block_reason", lambda _root: "schedule:district-form")
+
+    # 后台保活触发时必须避让
+    assert dms_auto_login.ensure_logged_in(root, 9222, reason="origin-refresh").startswith("auto_login:skipped:")
+
+    # 流水线重试（district pipeline retry）本身就是定时任务恢复会话，不得被静默窗拦截
+    statuses = iter([{"status": "logged_out"}, {"status": "logged_in"}])
+    monkeypatch.setattr(utils, "inspect_dms_login", lambda _port: next(statuses))
+    monkeypatch.setattr(dms_auto_login, "_main_login_page", lambda _port: (None, object()))
+    monkeypatch.setattr(dms_auto_login, "login_on_page", lambda _page, _u, _p: {"ok": True, "stage": "done", "detail": "ok"})
+    assert dms_auto_login.ensure_logged_in(root, 9222, reason="district pipeline retry") == "auto_login:ok"
+
+    # 但如果另一个存活进程正持有 exporting.lock，则即使是 retry 也必须避让
+    lock_path = utils.get_export_lock_path(root)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path.write_text(json.dumps({"owner": "other", "pid": os.getppid()}), encoding="utf-8")
+    res_busy = dms_auto_login.ensure_logged_in(root, 9222, reason="district pipeline retry")
+    assert res_busy == "auto_login:skipped:export_lock:other"
+
 

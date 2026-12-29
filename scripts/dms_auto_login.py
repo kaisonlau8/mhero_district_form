@@ -363,7 +363,12 @@ def _main_login_page(port: int):
 
 def ensure_logged_in(plugin_root: Path, port: int, *, reason: str = "") -> str:
     """Called when the shared session looks logged out. Returns a short result string."""
-    from dfmc_browser_utils import get_runtime_dir, inspect_dms_login, refresh_block_reason
+    from dfmc_browser_utils import (
+        active_crawl_block_reason,
+        get_runtime_dir,
+        inspect_dms_login,
+        refresh_block_reason,
+    )
 
     user, pw, enabled = load_creds()
     if not enabled:
@@ -371,15 +376,26 @@ def ensure_logged_in(plugin_root: Path, port: int, *, reason: str = "") -> str:
     if not user or not pw:
         log(f"no credentials in {ENV_FILE}")
         return "auto_login:no_creds"
-    block = refresh_block_reason(plugin_root)
+
+    reason_low = (reason or "").lower()
+    is_active_recovery = any(k in reason_low for k in ("retry", "manual", "recover"))
+
+    def _current_block() -> str | None:
+        if is_active_recovery:
+            return active_crawl_block_reason(plugin_root, ignore_pid=os.getpid())
+        blk = refresh_block_reason(plugin_root)
+        if blk:
+            return blk
+        if _in_hard_quiet():
+            return "quiet"
+        return None
+
+    block = _current_block()
     if block:
         log(f"skip (blocked: {block})")
         return f"auto_login:skipped:{block}"
-    if _in_hard_quiet():
-        log("skip (quiet window around 08:30 sync)")
-        return "auto_login:skipped:quiet"
     st = _load_state(plugin_root)
-    if time.time() < float(st.get("cooldownUntil") or 0):
+    if not is_active_recovery and time.time() < float(st.get("cooldownUntil") or 0):
         return "auto_login:cooldown"
 
     lock_path = get_runtime_dir(plugin_root) / "dms-auto-login.lock"
@@ -392,8 +408,8 @@ def ensure_logged_in(plugin_root: Path, port: int, *, reason: str = "") -> str:
         log(f"session logged out ({reason}); starting auto login, max {MAX_ATTEMPTS} attempts")
         last: dict[str, Any] = {}
         for attempt in range(1, MAX_ATTEMPTS + 1):
-            if refresh_block_reason(plugin_root) or _in_hard_quiet():
-                log("abort: sync window started")
+            if _current_block():
+                log("abort: active sync started")
                 return "auto_login:aborted:crawl_window"
             snap = inspect_dms_login(port)
             if snap.get("status") == "logged_in":

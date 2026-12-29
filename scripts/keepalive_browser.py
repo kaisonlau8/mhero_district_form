@@ -23,7 +23,11 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from playwright.sync_api import Error
+try:
+    from playwright.sync_api import Error
+except ImportError:  # pragma: no cover
+    class Error(Exception):  # type: ignore[no-redef]
+        pass
 
 from dfmc_browser_utils import (
     ensure_cdp_browser_running,

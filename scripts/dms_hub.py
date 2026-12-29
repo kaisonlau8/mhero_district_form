@@ -48,6 +48,7 @@ ensure_beijing_tz()
 
 _CATALOG_THREAD_LOCK = threading.Lock()
 _SYNC_THREAD_LOCK = threading.Lock()
+_SYNC_THREAD_LOCAL = threading.local()
 
 # 业务数据集规范定义（对外展示仅使用自然中文业务名称）
 DATASET_SPECS: dict[str, dict[str, Any]] = {
@@ -68,6 +69,15 @@ DATASET_SPECS: dict[str, dict[str, Any]] = {
         "download_prefixes": ("maintenance_orders_",),
         "syncable": True,
         "has_records": True,
+    },
+    "customer_vehicle_relations": {
+        "id": "customer_vehicle_relations",
+        "label": "客户车辆关系",
+        "json_file": "",
+        "xlsx_file": "customer_vehicle_relations_latest.xlsx",
+        "download_prefixes": ("客户车辆关系", "customer_vehicles"),
+        "syncable": True,
+        "has_records": False,
     },
     "spare_parts_stock": {
         "id": "spare_parts_stock",
@@ -137,6 +147,7 @@ DATASET_SPECS: dict[str, dict[str, Any]] = {
 DASHBOARD_DATASET_ORDER = (
     "maintenance_reminders",
     "accident_repair_orders",
+    "customer_vehicle_relations",
     "spare_parts_stock",
     "first_maintenance",
     "second_maintenance",
@@ -208,6 +219,18 @@ def _catalog_lock(data_dir: Path):
 
 @contextmanager
 def acquire_hub_sync_lock(data_dir: Path, timeout_seconds: float = 600.0):
+    data_dir = Path(data_dir).resolve()
+    held_dirs: dict[str, int] = getattr(_SYNC_THREAD_LOCAL, "held_dirs", None) or {}
+    key = str(data_dir)
+    if held_dirs.get(key, 0) > 0:
+        held_dirs[key] += 1
+        _SYNC_THREAD_LOCAL.held_dirs = held_dirs
+        try:
+            yield
+        finally:
+            held_dirs[key] -= 1
+        return
+
     data_dir.mkdir(parents=True, exist_ok=True)
     lock_file = data_dir / ".sync.lock"
     deadline = time.monotonic() + max(float(timeout_seconds), 0.0)
@@ -224,9 +247,12 @@ def acquire_hub_sync_lock(data_dir: Path, timeout_seconds: float = 600.0):
                     if time.monotonic() >= deadline:
                         raise TimeoutError("已有数据同步任务在执行，等待超时") from exc
                     time.sleep(0.25)
+            held_dirs[key] = 1
+            _SYNC_THREAD_LOCAL.held_dirs = held_dirs
             try:
                 yield
             finally:
+                held_dirs.pop(key, None)
                 fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
     finally:
         _SYNC_THREAD_LOCK.release()
@@ -639,6 +665,43 @@ def publish_accident_orders_xlsx(
     return {**meta, "xlsx_path": str(dst_xlsx), "json_path": str(dst_json)}
 
 
+def publish_customer_vehicles_xlsx(
+    xlsx_path: str | Path,
+    *,
+    data_dir: Path | None = None,
+    plugin_root: Path | None = None,
+    synced_at: str | None = None,
+) -> dict[str, Any]:
+    from crawl_customer_vehicles import verify_customer_vehicles_xlsx
+
+    src = Path(xlsx_path).expanduser().resolve()
+    if not src.is_file():
+        raise FileNotFoundError(f"客户车辆关系文件不存在: {src}")
+    target_dir = data_dir or get_dms_data_dir(plugin_root)
+    spec = DATASET_SPECS["customer_vehicle_relations"]
+    verified = verify_customer_vehicles_xlsx(src)
+    if verified["missing"]:
+        raise ValueError(f"客户车辆关系工作簿缺少必要列: {verified['missing']}")
+    stamp = synced_at or beijing_strftime("%Y-%m-%d %H:%M:%S")
+    dst_xlsx = target_dir / spec["xlsx_file"]
+    _atomic_copy(src, dst_xlsx)
+    meta = update_catalog_entry(
+        "customer_vehicle_relations",
+        {
+            "status": "ok",
+            "synced_at": stamp,
+            "snapshot_date": stamp[:10],
+            "record_count": verified["rows"],
+            "size_bytes": dst_xlsx.stat().st_size,
+            "sha256": _sha256_file(dst_xlsx),
+            "source_file": src.name,
+            "last_error": "",
+        },
+        data_dir=target_dir,
+    )
+    return {**meta, "xlsx_path": str(dst_xlsx)}
+
+
 def publish_workbook_dataset(
     dataset_id: str,
     xlsx_path: str | Path,
@@ -653,6 +716,10 @@ def publish_workbook_dataset(
         )
     if dataset_id == "accident_repair_orders":
         return publish_accident_orders_xlsx(
+            xlsx_path, data_dir=data_dir, plugin_root=plugin_root, synced_at=synced_at
+        )
+    if dataset_id == "customer_vehicle_relations":
+        return publish_customer_vehicles_xlsx(
             xlsx_path, data_dir=data_dir, plugin_root=plugin_root, synced_at=synced_at
         )
     spec = DATASET_SPECS[dataset_id]
@@ -772,7 +839,7 @@ def publish_from_district_download(
         )
         for ds_id, spec in DATASET_SPECS.items():
             prefixes = spec.get("download_prefixes") or ()
-            if not prefixes or ds_id == "accident_repair_orders":
+            if not prefixes or ds_id in {"accident_repair_orders", "customer_vehicle_relations"}:
                 continue
             matched = next(
                 (p for p in candidates if any(p.name.startswith(pfx) for pfx in prefixes)),
@@ -965,10 +1032,17 @@ def sync_dataset(
     recover: Callable[[Path], dict[str, Any]] | None = None,
     crawl_reminders_fn: Callable[..., dict[str, Any]] | None = None,
     crawl_accident_fn: Callable[..., dict[str, Any]] | None = None,
+    crawl_customer_vehicles_fn: Callable[..., dict[str, Any]] | None = None,
     run_district_fn: Callable[..., dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """统一执行指定数据集（或全量）DMS 同步并发布到中台目录。"""
-    valid = {"maintenance_reminders", "accident_repair_orders", "district_reports", "all"}
+    valid = {
+        "maintenance_reminders",
+        "accident_repair_orders",
+        "customer_vehicle_relations",
+        "district_reports",
+        "all",
+    }
     if dataset not in valid:
         raise ValueError(f"不支持的数据同步类型: {dataset}")
 
@@ -995,6 +1069,7 @@ def sync_dataset(
                 crawl_reminders_fn = _crawl_rem
 
             out_dir = root / "download" / "reminders"
+            out_dir.mkdir(parents=True, exist_ok=True)
             res = _run_with_retry(
                 lambda: crawl_reminders_fn(
                     output_dir=out_dir, schedule_id=schedule_id, plugin_root=root
@@ -1030,6 +1105,7 @@ def sync_dataset(
                 crawl_accident_fn = _crawl_acc
 
             out_dir = root / "download" / "accident_orders"
+            out_dir.mkdir(parents=True, exist_ok=True)
             res = _run_with_retry(
                 lambda: crawl_accident_fn(
                     days=days, output_dir=out_dir, schedule_id=schedule_id, plugin_root=root
@@ -1049,6 +1125,38 @@ def sync_dataset(
             err = redact_text(str(res.get("error") or res.get("status") or "事故维修工单同步失败"))[:300]
             update_catalog_entry(
                 "accident_repair_orders",
+                {"last_error": err, "last_attempt_at": beijing_strftime("%Y-%m-%d %H:%M:%S")},
+                data_dir=target_dir,
+            )
+            return {"ok": False, "dataset": dataset, "error": err, "crawl": res}
+
+        if dataset == "customer_vehicle_relations":
+            if crawl_customer_vehicles_fn is None:
+                from crawl_customer_vehicles import crawl as _crawl_cv
+
+                crawl_customer_vehicles_fn = _crawl_cv
+
+            out_dir = root / "download" / "customer_vehicles"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            res = _run_with_retry(
+                lambda: crawl_customer_vehicles_fn(
+                    output_dir=out_dir, schedule_id=schedule_id, plugin_root=root
+                ),
+                plugin_root=root,
+                max_attempts=max_attempts,
+                retry_backoff_seconds=retry_backoff_seconds,
+                recover=recover,
+            )
+            file_str = str(res.get("file") or "")
+            if res.get("status") in {"ok", "retried_ok"} and file_str and Path(file_str).is_file():
+                meta = publish_customer_vehicles_xlsx(
+                    file_str, data_dir=target_dir, plugin_root=root
+                )
+                return {"ok": True, "dataset": dataset, "crawl": res, "meta": meta}
+
+            err = redact_text(str(res.get("error") or res.get("status") or "客户车辆关系同步失败"))[:300]
+            update_catalog_entry(
+                "customer_vehicle_relations",
                 {"last_error": err, "last_attempt_at": beijing_strftime("%Y-%m-%d %H:%M:%S")},
                 data_dir=target_dir,
             )
