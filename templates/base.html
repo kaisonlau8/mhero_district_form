@@ -21,7 +21,7 @@
       .nav { position: sticky; top: 0; z-index: var(--ant-z-topbar); }
     }
     .nav .in { max-width: 980px; margin: 0 auto; padding: 0 16px; display: flex; align-items: center; gap: 12px; min-height: 56px; }
-    .nav h1 { font: var(--type-headline); display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+    .nav h1 { font: var(--type-headline); display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; flex: none; }
     .nav .brand-logo { height: 28px; width: auto; display: block; }
     .menu { display: flex; align-items: center; gap: 4px; min-width: 0; }
     .nav .menu a { display: inline-flex; align-items: center; height: 36px; color: var(--color-text-secondary); text-decoration: none; font: var(--type-body-medium); line-height: 1; padding: 0 12px; border-radius: var(--radius-2lg); white-space: nowrap; }
@@ -60,8 +60,8 @@
       padding: 5px 10px; height: 36px; line-height: 1.4; border: 1px solid var(--color-border-button-default);
       border-radius: var(--radius-2lg); font: var(--type-body); background: var(--card-bg);
     }
-    .check { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; min-height: 36px; }
-    .check input { width: 16px; height: 16px; margin: 0; accent-color: var(--color-accent-600); }
+    .check { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; line-height: 1.4; min-height: 36px; cursor: pointer; white-space: normal; }
+    .check input { width: 16px; height: 16px; margin: 0; vertical-align: middle; flex: none; accent-color: var(--color-accent-600); }
     .muted { color: var(--gray); font-size: 13px; }
     .badge-red { background: var(--color-status-rose-background); color: var(--color-status-rose-text); }
     .badge-green { background: var(--color-status-lime-background); color: var(--color-status-lime-text); }

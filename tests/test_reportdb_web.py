@@ -165,3 +165,6 @@ def test_ui_copy_has_no_internal_jargon(client):
     weekly_tpl = (root / "reportdb" / "templates" / "weekly.html").read_text(encoding="utf-8")
     assert "details.weekly-audit > summary::-webkit-details-marker" in weekly_tpl
     assert "details.weekly-edit > summary::after" in weekly_tpl
+    ex_tpl = (root / "reportdb" / "templates" / "admin_exemptions.html").read_text(encoding="utf-8")
+    assert '<th class="nosort"><label class="ant-checkbox ds-check-inline"' in ex_tpl
+    assert '选择 <input type="checkbox"' not in ex_tpl
