@@ -3,6 +3,7 @@ __pycache__/
 *.pyc
 .DS_Store
 .build/
+build/
 dist/
 *.spec
 *.xlsx
@@ -26,4 +27,6 @@ config/phone_open_ids.json
 # reportdb（自建库）：SQLite 数据文件
 data/reportdb/
 data/dms_hub/
+data/heroclaw_*.json
+data/.*.lock
 

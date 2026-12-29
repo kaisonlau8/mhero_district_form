@@ -16,10 +16,7 @@
       --turquoise: var(--color-state-success-text);
       --card-bg: var(--color-background-primary-default);
     }
-    .nav { border-bottom-color: var(--color-separator-border); }
-    @media (min-width: 861px) {
-      .nav { position: sticky; top: 0; z-index: var(--ant-z-topbar); }
-    }
+    .nav { position: sticky; top: 0; z-index: var(--ant-z-topbar); border-bottom-color: var(--color-separator-border); background: var(--color-background-primary-default); }
     .nav .in { max-width: 980px; margin: 0 auto; padding: 0 16px; display: flex; align-items: center; gap: 12px; min-height: 56px; }
     .nav h1 { font: var(--type-headline); display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; flex: none; }
     .nav .brand-logo { height: 28px; width: auto; display: block; }
@@ -95,6 +92,7 @@
     <nav class="menu" id="mainmenu" aria-label="主导航">
       <a href="/" class="{{ 'cur' if request.path == '/' }}" {% if request.path == '/' %}aria-current="page"{% endif %}>控制台</a>
       <a href="/contacts" class="{{ 'cur' if request.path.startswith('/contacts') }}" {% if request.path.startswith('/contacts') %}aria-current="page"{% endif %}>联系人</a>
+      <a href="/notifications" class="{{ 'cur' if request.path.startswith('/notifications') }}" {% if request.path.startswith('/notifications') %}aria-current="page"{% endif %}>通知管理</a>
     </nav>
   </div></header>
   <div class="container"{% if request.path != '/' %} data-ds-back="/" data-ds-back-label="首页"{% endif %}>

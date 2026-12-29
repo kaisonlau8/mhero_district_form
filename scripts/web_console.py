@@ -1264,6 +1264,44 @@ def api_v1_sync():
     )
 
 
+# ── HeroClaw 通知管理统一模块 ──────────────────────────────────
+def _district_can_edit_notify() -> bool:
+    from flask import g as _fg
+
+    sess = getattr(_fg, "mhero_session", None)
+    if sess is None or getattr(sess, "via", "") == "auth-off":
+        return True
+    return getattr(sess, "role", "") == "admin"
+
+
+def _district_notify_actor() -> str:
+    from flask import g as _fg
+
+    sess = getattr(_fg, "mhero_session", None)
+    if sess is not None and getattr(sess, "via", "") != "auth-off":
+        return str(getattr(sess, "display", "") or getattr(sess, "name", "") or "管理员")
+    return "管理员"
+
+
+try:
+    from mhero_auth.heroclaw import NotifyConfigStore as _HCNotifyStore
+    from mhero_auth.notify_ui import register_flask_notify_routes as _hc_register_routes
+
+    _district_notify_store = _HCNotifyStore(
+        "district",
+        PLUGIN_ROOT / ".runtime" / "heroclaw_district_rules.json",
+    )
+    _hc_register_routes(
+        app,
+        _district_notify_store,
+        render_page=lambda panel_html: render_template("notifications.html", panel_html=panel_html),
+        can_edit_fn=_district_can_edit_notify,
+        actor_fn=_district_notify_actor,
+    )
+except ImportError:  # pragma: no cover
+    _district_notify_store = None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="DMS 数据同步控制台")
     parser.add_argument("--host", default=os.getenv("CONSOLE_HOST", "127.0.0.1"))

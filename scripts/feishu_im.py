@@ -13,6 +13,12 @@ from typing import Any
 
 from dotenv import load_dotenv
 
+try:
+    from mhero_auth.heroclaw import HeroClawClient, is_heroclaw_enabled
+except ImportError:  # pragma: no cover
+    HeroClawClient = None  # type: ignore[assignment]
+    is_heroclaw_enabled = lambda: False  # type: ignore[assignment]
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 PLUGIN_ROOT = SCRIPT_DIR.parent
 load_dotenv(PLUGIN_ROOT / ".env")
@@ -99,6 +105,15 @@ def resolve_phone_to_open_id(phone: str) -> str:
     cache = _load_phone_cache()
     if cache.get(phone):
         return cache[phone]
+    if HeroClawClient is not None and is_heroclaw_enabled():
+        try:
+            oid = HeroClawClient("district").resolve_phones([phone]).get(phone, "")
+            if oid:
+                cache[phone] = oid
+                _save_phone_cache(cache)
+                return oid
+        except Exception:  # noqa: BLE001
+            pass
     data = _json_request(
         "POST",
         f"{BASE_URL}/contact/v3/users/batch_get_id?user_id_type=open_id",
@@ -116,7 +131,18 @@ def resolve_phone_to_open_id(phone: str) -> str:
     return open_id
 
 
-def send_card_message(open_id: str, card: dict) -> dict:
+def send_card_message(open_id: str, card: dict, *, recipient_name: str = "", scene: str = "售后业务数据同步通知") -> dict:
+    if HeroClawClient is not None and is_heroclaw_enabled():
+        res = HeroClawClient("district").send_card(
+            open_id,
+            card,
+            scene=scene,
+            recipient_name=recipient_name,
+            recipient_role="national",
+        )
+        if not res.get("notify_ok"):
+            raise RuntimeError(res.get("error") or "HeroClaw 发送卡片失败")
+        return res.get("notify_result") or {"message_id": res.get("message_id", "")}
     data = _json_request(
         "POST",
         f"{BASE_URL}/im/v1/messages?receive_id_type=open_id",
@@ -130,7 +156,18 @@ def send_card_message(open_id: str, card: dict) -> dict:
     return data.get("data") or {}
 
 
-def send_file_message(open_id: str, file_path: str) -> dict:
+def send_file_message(open_id: str, file_path: str, *, recipient_name: str = "", scene: str = "区域指标日报附件") -> dict:
+    if HeroClawClient is not None and is_heroclaw_enabled():
+        res = HeroClawClient("district").send_file(
+            open_id,
+            file_path,
+            scene=scene,
+            recipient_name=recipient_name,
+            recipient_role="national",
+        )
+        if not res.get("notify_ok"):
+            raise RuntimeError(res.get("error") or "HeroClaw 发送附件失败")
+        return res.get("notify_result") or {"message_id": res.get("message_id", "")}
     path = Path(file_path)
     boundary = f"----mhero{uuid.uuid4().hex}"
     file_bytes = path.read_bytes()

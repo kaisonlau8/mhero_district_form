@@ -120,6 +120,51 @@ def test_interaction_feedback_markup(anon, client):
     assert 'class="ant-btn ant-btn-primary" type="submit"' in login_html
 
 
+def test_reportdb_and_district_notifications_management(client, viewer, tmp_path, monkeypatch):
+    # 1) 区域报表（FastAPI）通知管理页与权限校验
+    r_page = client.get("/notifications")
+    assert r_page.status_code == 200
+    assert "通知管理" in r_page.text
+    assert "督导提交指标修正或剔除申请提醒" in r_page.text
+    assert "▼" not in r_page.text and "▾" not in r_page.text
+
+    # 普通只读 viewer 可查看但不可修改
+    assert viewer.get("/notifications").status_code == 200
+    assert viewer.post("/api/notifications/rules", json={"name": "禁止"}).status_code == 403
+
+    # 管理员可保存规则与演练测试
+    r_save = client.post(
+        "/api/notifications/rules",
+        json={
+            "name": "驳回申请同步待办",
+            "trigger_type": "exemption_reviewed",
+            "delivery_mode": "both",
+            "recipient_roles": ["applicant", "supervisor"],
+            "title_template": "审批反馈：{审批结果}",
+            "body_template": "门店：{门店名称}",
+            "todo_summary_template": "复核申请：{门店名称}",
+        },
+    )
+    assert r_save.status_code == 200
+    rule_id = r_save.json()["rule"]["id"]
+    r_test = client.post("/api/notifications/test", json={"rule_id": rule_id, "dry_run": True})
+    assert r_test.status_code == 200
+    assert r_test.json()["ok"] is True
+
+    # 2) DMS 数据同步控制台（Flask）通知管理页
+    import scripts.web_console as dms_wc
+
+    if dms_wc._district_notify_store is not None:
+        monkeypatch.setattr(dms_wc._district_notify_store, "path", tmp_path / "dms_rules.json")
+    dms_client = dms_wc.app.test_client()
+    dms_resp = dms_client.get("/notifications")
+    assert dms_resp.status_code == 200
+    dms_html = dms_resp.get_data(as_text=True)
+    assert "通知管理" in dms_html
+    assert "业务数据同步与区域日报完成通知" in dms_html
+    assert "▼" not in dms_html and "▾" not in dms_html
+
+
 def test_exports(client):
     wb = load_workbook(io.BytesIO(client.get("/export/tables/all.xlsx").content))
     assert wb.sheetnames == ["总表", "区域指标", "直营店指标", "常备件备库率"]

@@ -188,10 +188,10 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         request.state.principal = p
         return p
 
-    _SUMMARY_PREFIXES = ("/tables/", "/export/tables/", "/export/tables-view/", "/api/tables")
+    _SUMMARY_PREFIXES = ("/tables/", "/export/tables/", "/export/tables-view/", "/api/tables", "/api/notifications/")
     _SUMMARY_EXACT = {"/", "/export/home.xlsx", "/api/snapshots", "/api/health", "/reports/daily", "/reports/weekly", "/reports/weekly/demo",
                       "/export/daily-history.xlsx", "/export/daily-report.xlsx", "/account/password", "/logout",
-                      "/admin/preview/exit"}
+                      "/admin/preview/exit", "/notifications", "/notifications/heroclaw"}
 
     def _summary_path(request: Request) -> bool:
         """用户（viewer）只看汇总：首页、各汇总表、日报（不含明细版）。"""
@@ -1174,6 +1174,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             if not res["created"]:
                 notes = [f"{v}（{w}）" for v, w in res["skipped"][:1]] + res["problems"][:1]
                 return _row_back(back, "r-" + v, err="未提交：" + "；".join(notes), row=v)
+            _dispatch_report_exemption_notify(conn, "exemption_submitted", res["created"], actor_name=user.display_name or user.username)
             return _row_back(back, "r-" + v, msg="已提交 1 条剔除申请（整车），等待管理员审批；批准前不生效", row=v, ok="1")
         finally:
             conn.close()
@@ -1220,6 +1221,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 raise ex_mod.ExemptionError("未提交：" + "；".join(notes))
         except (ex_mod.ExemptionError, HTTPException) as exc:
             return _row_back(back, ("r-" + row) if row else "", err=str(getattr(exc, "detail", exc)), row=row)
+        _dispatch_report_exemption_notify(conn, "exemption_submitted", res["created"], actor_name=user.display_name or user.username)
         return _row_back(back, ("r-" + row) if row else "", msg="已提交 1 条修正结果申请，等待管理员审批", row=row, ok="1")
 
     @app.get("/exemptions/mine", response_class=HTMLResponse)
@@ -1301,6 +1303,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 skip_note = f"跳过 {n_other} 条（状态不符）"
         if not res["changed"]:
             return _back(target_back, err=f"未{word}任何申请：{skip_note or '状态不符'}")
+        _dispatch_report_exemption_notify(conn, "exemption_reviewed", res["changed"], actor_name=user.display_name or user.username, decision_label=f"已{word}", review_note=comment.strip())
         msg = f"已{word} {len(res['changed'])} 条" + (f"，{skip_note}" if skip_note else "")
         if res["recomputed"]:
             msg += f"；已重算 {len(res['recomputed'])} 个快照（{res['recomputed'][0]} 起）"
@@ -1745,6 +1748,152 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         name = row["source_filename"] or f"weekly-{import_id}.xlsx"
         return Response(row["payload"], media_type=XLSX_MIME,
                         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
+
+    # ------------------------------------------------------------------ HeroClaw 通知管理（区域报表）
+    _report_rules_path = (
+        (Path(path).resolve().parent / "heroclaw_report_rules.json")
+        if path
+        else (Path(__file__).resolve().parent.parent / ".runtime" / "heroclaw_report_rules.json")
+    )
+    try:
+        from mhero_auth.heroclaw import (
+            NotifyConfigStore as _HCNotifyStore,
+            dispatch_rule_to_recipients as _hc_dispatch_rule,
+            is_heroclaw_enabled as _hc_is_enabled,
+        )
+        from mhero_auth.notify_ui import (
+            build_config_payload as _hc_build_cfg,
+            handle_delete_rule as _hc_del_rule,
+            handle_save_rule as _hc_save_rule,
+            handle_test_rule as _hc_test_rule,
+            handle_toggle_rule as _hc_toggle_rule,
+            render_notify_management_panel as _hc_render_panel,
+            resolve_heroclaw_console_url as _hc_resolve_url,
+        )
+
+        _report_notify_store = _HCNotifyStore("report", _report_rules_path)
+    except ImportError:  # pragma: no cover
+        _report_notify_store = None
+
+    def _can_edit_report_notify(user) -> bool:
+        return bool(user and user.role == "admin" and not getattr(user, "preview_admin", ""))
+
+    def _dispatch_report_exemption_notify(
+        conn,
+        trigger_type: str,
+        ex_ids: list,
+        *,
+        actor_name: str = "",
+        decision_label: str = "",
+        review_note: str = "",
+    ) -> None:
+        if _report_notify_store is None or not ex_ids or not _hc_is_enabled():
+            return
+        try:
+            active_rules = _report_notify_store.active_rules_for_trigger(trigger_type)
+            if not active_rules:
+                return
+            first_id = ex_ids[0] if isinstance(ex_ids[0], int) else getattr(ex_ids[0], "id", ex_ids[0])
+            ex_row = conn.execute("SELECT * FROM exemptions WHERE id=?", (first_id,)).fetchone()
+            if not ex_row:
+                return
+            ex_d = dict(ex_row)
+            st_row = conn.execute(
+                "SELECT supervisor, supervisor_phone FROM stores WHERE name=? OR code=? LIMIT 1",
+                (ex_d.get("store_name") or "", ex_d.get("store_code") or ""),
+            ).fetchone()
+            recips = []
+            if st_row and st_row["supervisor_phone"]:
+                recips.append({
+                    "name": st_row["supervisor"] or ex_d.get("requested_by") or "督导",
+                    "phone": st_row["supervisor_phone"],
+                    "role": "applicant" if trigger_type == "exemption_reviewed" else "supervisor",
+                })
+                recips.append({
+                    "name": st_row["supervisor"] or "督导",
+                    "phone": st_row["supervisor_phone"],
+                    "role": "supervisor",
+                })
+            ctx = {
+                "申请类型": ex_mod.KIND_CN.get(ex_d.get("kind") or "", "指标申请"),
+                "申请人": ex_d.get("requested_by") or actor_name,
+                "区域": ex_d.get("region") or "",
+                "门店名称": ex_d.get("store_name") or "",
+                "指标名称": ex_mod.indicator_title(ex_d.get("indicator") or ""),
+                "业务单号": ex_d.get("vin") or str(first_id),
+                "申请原因": ex_d.get("reason") or "",
+                "审批结果": decision_label or ex_mod.STATUS_CN.get(ex_d.get("status") or "", ""),
+                "审批意见": review_note or ex_d.get("review_comment") or "无附加说明",
+            }
+            for rule in active_rules:
+                _hc_dispatch_rule(_report_notify_store, rule, context=ctx, recipients=recips, biz_key=f"ex-{first_id}")
+        except Exception:  # noqa: BLE001
+            pass
+
+    @app.get("/notifications", response_class=HTMLResponse)
+    def report_notifications_page(request: Request, conn=Depends(get_conn), user=Depends(login_required)):
+        if _report_notify_store is None:
+            raise HTTPException(503, "通知管理组件未加载")
+        panel_html = _hc_render_panel(_report_notify_store, can_edit=_can_edit_report_notify(user))
+        return page(request, "notifications.html", conn, user, panel_html=panel_html)
+
+    @app.get("/notifications/heroclaw")
+    def report_notifications_jump(request: Request, user=Depends(login_required)):
+        host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
+        return RedirectResponse(_hc_resolve_url(host, "report"), status_code=302)
+
+    @app.get("/api/notifications/config")
+    def report_notifications_cfg(user=Depends(login_required)):
+        if _report_notify_store is None:
+            raise HTTPException(503, "通知管理组件未加载")
+        return JSONResponse(_hc_build_cfg(_report_notify_store, can_edit=_can_edit_report_notify(user)))
+
+    @app.post("/api/notifications/rules")
+    async def report_notifications_save(request: Request, user=Depends(login_required)):
+        payload = await request.json()
+        st, body = _hc_save_rule(
+            _report_notify_store,
+            payload,
+            can_edit=_can_edit_report_notify(user),
+            actor=user.display_name or user.username,
+        )
+        return JSONResponse(body, status_code=st)
+
+    @app.post("/api/notifications/rules/{rule_id}/toggle")
+    async def report_notifications_toggle(rule_id: str, request: Request, user=Depends(login_required)):
+        try:
+            payload = await request.json()
+        except Exception:  # noqa: BLE001
+            payload = None
+        st, body = _hc_toggle_rule(
+            _report_notify_store,
+            rule_id,
+            payload,
+            can_edit=_can_edit_report_notify(user),
+            actor=user.display_name or user.username,
+        )
+        return JSONResponse(body, status_code=st)
+
+    @app.post("/api/notifications/rules/{rule_id}/delete")
+    def report_notifications_delete(rule_id: str, user=Depends(login_required)):
+        st, body = _hc_del_rule(
+            _report_notify_store,
+            rule_id,
+            can_edit=_can_edit_report_notify(user),
+            actor=user.display_name or user.username,
+        )
+        return JSONResponse(body, status_code=st)
+
+    @app.post("/api/notifications/test")
+    async def report_notifications_test(request: Request, user=Depends(login_required)):
+        payload = await request.json()
+        st, body = _hc_test_rule(
+            _report_notify_store,
+            payload,
+            can_edit=_can_edit_report_notify(user),
+            actor=user.display_name or user.username,
+        )
+        return JSONResponse(body, status_code=st)
 
     return app
 
