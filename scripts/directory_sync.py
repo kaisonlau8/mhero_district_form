@@ -389,31 +389,23 @@ def sync_directory() -> dict:
     return result
 
 
-def load_national_recipients() -> list[dict]:
-    if not NATIONAL_PATH.exists():
-        return []
-    try:
-        data = json.loads(NATIONAL_PATH.read_text(encoding="utf-8"))
-    except Exception:
-        return []
-    raw = data.get("recipients") if isinstance(data, dict) else data
-    if not isinstance(raw, list):
-        return []
-    out = []
-    for item in raw:
-        if not isinstance(item, dict):
-            continue
-        name = str(item.get("name") or "").strip()
-        phone = str(item.get("phone") or "").strip()
-        open_id = str(item.get("open_id") or "").strip()
-        if name or phone or open_id:
-            out.append({"name": name, "phone": phone, "open_id": open_id})
-    return out
+def load_national_recipients(*, include_disabled: bool = False) -> list[dict]:
+    from reportdb.recipients import (
+        load_active_national_recipients,
+        load_national_recipients_all,
+    )
+
+    if include_disabled:
+        return load_national_recipients_all(path=NATIONAL_PATH)
+    return load_active_national_recipients(path=NATIONAL_PATH)
 
 
 def save_national_recipients(items: list[dict], *, resolve: bool = True) -> list[dict]:
+    from reportdb.recipients import _stable_id, beijing_now_str
+
     cleaned = []
-    for item in items:
+    now_str = beijing_now_str()
+    for idx, item in enumerate(items):
         name = str(item.get("name") or "").strip()
         phone = str(item.get("phone") or "").replace("+86-", "").replace("+86", "").replace(" ", "").replace("-", "")
         open_id = str(item.get("open_id") or "").strip()
@@ -421,11 +413,21 @@ def save_national_recipients(items: list[dict], *, resolve: bool = True) -> list
             try:
                 open_id = resolve_phone_to_open_id(phone)
             except Exception as exc:
-                print(f"[national] 解析 {name or phone} 失败: {exc}")
+                print(f"[national] 解析 {name or '收件人'} 失败: {exc}")
                 open_id = ""
         if not name and not phone and not open_id:
             continue
-        cleaned.append({"name": name, "phone": phone, "open_id": open_id})
+        rid = str(item.get("id") or "").strip() or _stable_id(open_id or phone or f"{name}:{idx}")
+        cleaned.append({
+            "id": rid,
+            "name": name,
+            "phone": phone,
+            "open_id": open_id,
+            "note": str(item.get("note") or "").strip(),
+            "enabled": bool(item.get("enabled", True)),
+            "updated_at": str(item.get("updated_at") or now_str),
+            "updated_by": str(item.get("updated_by") or "管理员"),
+        })
     NATIONAL_PATH.parent.mkdir(parents=True, exist_ok=True)
     NATIONAL_PATH.write_text(
         json.dumps({"recipients": cleaned}, ensure_ascii=False, indent=2) + "\n",
@@ -435,10 +437,6 @@ def save_national_recipients(items: list[dict], *, resolve: bool = True) -> list
 
 
 def national_rows_for_page() -> list[dict]:
-    rows = []
-    for item in load_national_recipients():
-        open_id = item.get("open_id") or ""
-        if not open_id and item.get("phone"):
-            open_id = cached_open_id(item["phone"])
-        rows.append({**item, "open_id": open_id, "resolved": bool(open_id)})
-    return rows
+    from reportdb.recipients import national_recipients_for_ui
+
+    return national_recipients_for_ui(path=NATIONAL_PATH)

@@ -30,6 +30,7 @@ from . import exclusions as excl_mod
 from . import exemptions as ex_mod
 from . import spare as spare_mod
 from . import stores as stores_mod
+from . import recipients as recip_mod
 from .auth import AuthError, get_backend, service, sso_sync
 from .forbidden_page import DEFAULT_HUB_URL, render_no_access
 from .auth.oidc import STATE_COOKIE
@@ -188,7 +189,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         request.state.principal = p
         return p
 
-    _SUMMARY_PREFIXES = ("/tables/", "/export/tables/", "/export/tables-view/", "/api/tables", "/api/notifications/")
+    _SUMMARY_PREFIXES = ("/tables/", "/export/tables/", "/export/tables-view/", "/api/tables", "/api/notifications/", "/api/national-recipients")
     _SUMMARY_EXACT = {"/", "/export/home.xlsx", "/api/snapshots", "/api/health", "/reports/daily", "/reports/weekly", "/reports/weekly/demo",
                       "/export/daily-history.xlsx", "/export/daily-report.xlsx", "/account/password", "/logout",
                       "/admin/preview/exit", "/notifications", "/notifications/heroclaw"}
@@ -288,6 +289,14 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             info = next(s for s in snaps if s["snapshot_date"] == cur)
         else:
             cur, info = "", {}
+        name_map = recip_mod.build_name_lookup(conn=conn)
+
+        def _person_name(raw: Any, username: str = "") -> str:
+            return recip_mod.resolve_person_name(raw, username=username, name_map=name_map)
+
+        def _sanitize_detail(text: Any) -> str:
+            return recip_mod.sanitize_phones_in_text(text, name_map)
+
         return {
             "request": request, "date": cur, "snaps": snaps, "snap": info, "user": user,
             "csrf": getattr(user, "csrf", ""), "is_admin": bool(user and user.role == "admin"),
@@ -298,7 +307,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             "can_change_password": bool(user and backend.manages_users and user.auth_source == "local"),
             # SSO (OIDC) users manage their password in the IdP's personal center (Casdoor /account)
             "account_url": _sso_account_url() if user and not backend.manages_users else "",
-            "mode": config.region_mode(), "table_titles": TABLE_TITLES, "datasets": DATASETS, **extra,
+            "mode": config.region_mode(), "table_titles": TABLE_TITLES, "datasets": DATASETS,
+            "person_name": _person_name,
+            "is_phone": recip_mod.is_mobile_phone,
+            "sanitize_detail": _sanitize_detail,
+            **extra,
         }
 
     HOME_ORDER = ["task", "first", "second", "new", "renewal", "spare"]   # 首页列顺序：招揽、首保、二保、新保、续保、备库率
@@ -1785,21 +1798,9 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             digits = digits[2:]
         return digits if (len(digits) == 11 and digits.startswith("1")) else ""
 
-    def _load_report_national_recipients() -> list[dict[str, str]]:
-        nat_path = Path(__file__).resolve().parent.parent / "config" / "national_recipients.json"
-        if not nat_path.is_file():
-            return []
-        try:
-            data = json.loads(nat_path.read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001
-            return []
-        raw = data.get("recipients") if isinstance(data, dict) else data
-        if not isinstance(raw, list):
-            return []
+    def _load_report_national_recipients(conn=None) -> list[dict[str, str]]:
         out: list[dict[str, str]] = []
-        for item in raw:
-            if not isinstance(item, dict):
-                continue
+        for item in recip_mod.load_active_national_recipients(conn=conn):
             oid = str(item.get("open_id") or "").strip()
             ph = _norm_mobile(item.get("phone") or "")
             if not oid and not ph:
@@ -1812,9 +1813,23 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             })
         return out
 
+    def _actor_display(user, conn=None) -> str:
+        if not user:
+            return "管理员"
+        raw = getattr(user, "display_name", "") or getattr(user, "username", "")
+        uname = getattr(user, "username", "") or ""
+        if conn is None:
+            c = connect(path)
+            try:
+                return recip_mod.resolve_person_name(raw, username=uname, conn=c, fallback="管理员")
+            finally:
+                c.close()
+        return recip_mod.resolve_person_name(raw, username=uname, conn=conn, fallback="管理员")
+
     def _resolve_report_recipients(conn, trigger_type: str, ex_d: dict[str, Any] | None = None) -> list[dict[str, str]]:
         recips: list[dict[str, str]] = []
         seen_role_key: set[tuple[str, str]] = set()
+        name_map = recip_mod.build_name_lookup(conn=conn)
 
         def _add(role: str, name: str, phone: str = "", open_id: str = "") -> None:
             ph = _norm_mobile(phone)
@@ -1823,13 +1838,20 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             if not key or (role, key) in seen_role_key:
                 return
             seen_role_key.add((role, key))
-            recips.append({"name": name or role, "phone": ph, "open_id": oid, "role": role})
+            real_name = recip_mod.resolve_person_name(
+                name,
+                open_id=oid,
+                phone=ph,
+                fallback=role,
+                name_map=name_map,
+            )
+            recips.append({"name": real_name, "phone": ph, "open_id": oid, "role": role})
 
         # 1) 管理员接收人（来自活跃管理员手机号账号 + 可选环境变量 REPORTDB_ADMIN_NOTIFY_PHONES）
         for u_row in conn.execute("SELECT username, display_name FROM users WHERE role='admin' AND disabled=0").fetchall():
             ph = _norm_mobile(u_row["username"])
             if ph:
-                _add("admin", u_row["display_name"] or "管理员", phone=ph)
+                _add("admin", u_row["display_name"] or "", phone=ph)
         for token in re.split(r"[,，;；\n]+", os.getenv("REPORTDB_ADMIN_NOTIFY_PHONES", "")):
             tok = token.strip()
             if not tok:
@@ -1840,8 +1862,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             else:
                 _add("admin", "管理员", phone=tok)
 
-        # 2) 全国收件人（复用共享 config/national_recipients.json）
-        for nat in _load_report_national_recipients():
+        # 2) 全国收件人（共享「全国收件人」配置，仅启用项）
+        for nat in _load_report_national_recipients(conn=conn):
             _add("national", nat["name"], phone=nat["phone"], open_id=nat["open_id"])
 
         # 3) 门店督导与申请提交人
@@ -1915,10 +1937,16 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     continue
                 ex_d = dict(ex_row)
                 recips = _resolve_report_recipients(conn, trigger_type, ex_d)
+                name_map = recip_mod.build_name_lookup(conn=conn)
                 eff_decision = decision_label or ex_mod.STATUS_CN.get(ex_d.get("status") or "", "")
+                applicant_disp = recip_mod.resolve_person_name(
+                    ex_d.get("requested_by") or actor_name,
+                    fallback=actor_name or "督导",
+                    name_map=name_map,
+                )
                 ctx = {
                     "申请类型": ex_mod.KIND_CN.get(ex_d.get("kind") or "", "指标申请"),
-                    "申请人": ex_d.get("requested_by") or actor_name,
+                    "申请人": applicant_disp,
                     "区域": ex_d.get("region") or "",
                     "门店名称": ex_d.get("store_name") or "",
                     "指标名称": ex_mod.indicator_title(ex_d.get("indicator") or ""),
@@ -1973,12 +2001,83 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def report_notifications_page(request: Request, conn=Depends(get_conn), user=Depends(login_required)):
         if _report_notify_store is None:
             raise HTTPException(503, "通知管理组件未加载")
+        can_edit = _can_edit_report_notify(user)
+        nat_widget = recip_mod.render_national_recipients_widget(
+            can_edit=can_edit,
+            items=recip_mod.national_recipients_for_ui(conn=conn),
+            staff_options=recip_mod.staff_options_for_ui(conn=conn),
+        )
         panel_html = _hc_render_panel(
             _report_notify_store,
-            can_edit=_can_edit_report_notify(user),
+            can_edit=can_edit,
             default_test_phone=_norm_mobile(user.username),
+            extra_top_html=nat_widget,
         )
         return page(request, "notifications.html", conn, user, panel_html=panel_html)
+
+    @app.get("/api/national-recipients")
+    def report_national_recipients_list(conn=Depends(get_conn), user=Depends(login_required)):
+        return JSONResponse(
+            {
+                "ok": True,
+                "can_edit": _can_edit_report_notify(user),
+                "items": recip_mod.national_recipients_for_ui(conn=conn),
+                "staff_options": recip_mod.staff_options_for_ui(conn=conn),
+            }
+        )
+
+    @app.post("/api/national-recipients")
+    async def report_national_recipients_save(request: Request, user=Depends(login_required)):
+        if not _can_edit_report_notify(user):
+            return JSONResponse({"ok": False, "error": "当前账号无权修改全国收件人"}, status_code=403)
+        payload = await request.json()
+        conn = connect(path)
+        try:
+            actor = _actor_display(user, conn=conn)
+            st, body = recip_mod.upsert_national_recipient(payload, actor=actor, conn=conn)
+            if st == 200 and body.get("ok"):
+                it = body.get("item") or {}
+                service.audit(conn, actor, "national.save", f"{it.get('name', '')}".strip(), client_ip(request))
+            return JSONResponse(body, status_code=st)
+        finally:
+            conn.close()
+
+    @app.post("/api/national-recipients/{rid}/toggle")
+    async def report_national_recipients_toggle(rid: str, request: Request, user=Depends(login_required)):
+        if not _can_edit_report_notify(user):
+            return JSONResponse({"ok": False, "error": "当前账号无权修改全国收件人"}, status_code=403)
+        try:
+            payload = await request.json()
+        except Exception:  # noqa: BLE001
+            payload = None
+        enabled = bool(payload["enabled"]) if isinstance(payload, dict) and "enabled" in payload else None
+        conn = connect(path)
+        try:
+            actor = _actor_display(user, conn=conn)
+            st, body = recip_mod.toggle_national_recipient(rid, enabled=enabled, actor=actor, conn=conn)
+            if st == 200 and body.get("ok"):
+                it = body.get("item") or {}
+                state_lbl = "启用" if it.get("enabled") else "停用"
+                service.audit(conn, actor, "national.toggle", f"{it.get('name', rid)} -> {state_lbl}", client_ip(request))
+            return JSONResponse(body, status_code=st)
+        finally:
+            conn.close()
+
+    @app.post("/api/national-recipients/{rid}/delete")
+    @app.delete("/api/national-recipients/{rid}")
+    def report_national_recipients_delete(rid: str, request: Request, user=Depends(login_required)):
+        if not _can_edit_report_notify(user):
+            return JSONResponse({"ok": False, "error": "当前账号无权修改全国收件人"}, status_code=403)
+        conn = connect(path)
+        try:
+            actor = _actor_display(user, conn=conn)
+            before = next((x for x in recip_mod.load_national_recipients_all(conn=conn) if x["id"] == rid), None)
+            st, body = recip_mod.delete_national_recipient(rid, conn=conn)
+            if st == 200 and body.get("ok"):
+                service.audit(conn, actor, "national.delete", f"{(before or {}).get('name') or rid}", client_ip(request))
+            return JSONResponse(body, status_code=st)
+        finally:
+            conn.close()
 
     @app.get("/notifications/heroclaw")
     def report_notifications_jump(request: Request, user=Depends(login_required)):
@@ -2009,15 +2108,16 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         if _report_notify_store is None:
             raise HTTPException(503, "通知管理组件未加载")
         payload = await request.json()
+        actor = _actor_display(user)
         st, body = _hc_save_rule(
             _report_notify_store,
             payload,
             can_edit=_can_edit_report_notify(user),
-            actor=user.display_name or user.username,
+            actor=actor,
         )
         if st == 200 and body.get("ok"):
             r = body.get("rule") or {}
-            _audit_report_notify(user.username, "notify.save", f"{r.get('id', '')} {r.get('name', '')} ({r.get('delivery_mode', '')})".strip(), client_ip(request))
+            _audit_report_notify(actor, "notify.save", f"{r.get('id', '')} {r.get('name', '')} ({r.get('delivery_mode', '')})".strip(), client_ip(request))
         return JSONResponse(body, status_code=st)
 
     @app.post("/api/notifications/rules/{rule_id}/toggle")
@@ -2028,31 +2128,33 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             payload = await request.json()
         except Exception:  # noqa: BLE001
             payload = None
+        actor = _actor_display(user)
         st, body = _hc_toggle_rule(
             _report_notify_store,
             rule_id,
             payload,
             can_edit=_can_edit_report_notify(user),
-            actor=user.display_name or user.username,
+            actor=actor,
         )
         if st == 200 and body.get("ok"):
             r = body.get("rule") or {}
             state_lbl = "启用" if r.get("enabled") else "停用"
-            _audit_report_notify(user.username, "notify.toggle", f"{rule_id} -> {state_lbl}", client_ip(request))
+            _audit_report_notify(actor, "notify.toggle", f"{rule_id} -> {state_lbl}", client_ip(request))
         return JSONResponse(body, status_code=st)
 
     @app.post("/api/notifications/rules/{rule_id}/delete")
     def report_notifications_delete(rule_id: str, request: Request, user=Depends(login_required)):
         if _report_notify_store is None:
             raise HTTPException(503, "通知管理组件未加载")
+        actor = _actor_display(user)
         st, body = _hc_del_rule(
             _report_notify_store,
             rule_id,
             can_edit=_can_edit_report_notify(user),
-            actor=user.display_name or user.username,
+            actor=actor,
         )
         if st == 200 and body.get("ok"):
-            _audit_report_notify(user.username, "notify.delete", f"{rule_id} ({body.get('action', '')})", client_ip(request))
+            _audit_report_notify(actor, "notify.delete", f"{rule_id} ({body.get('action', '')})", client_ip(request))
         return JSONResponse(body, status_code=st)
 
     @app.post("/api/notifications/test")
@@ -2060,16 +2162,17 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         if _report_notify_store is None:
             raise HTTPException(503, "通知管理组件未加载")
         payload = await request.json()
+        actor = _actor_display(user)
         st, body = _hc_test_rule(
             _report_notify_store,
             payload,
             can_edit=_can_edit_report_notify(user),
-            actor=user.display_name or user.username,
+            actor=actor,
         )
         if st == 200 and body.get("ok"):
             rid = str((payload or {}).get("rule_id") or "")
             mode_lbl = "演练" if body.get("dry_run") else "测试发送"
-            _audit_report_notify(user.username, "notify.test", f"{rid} ({mode_lbl})", client_ip(request))
+            _audit_report_notify(actor, "notify.test", f"{rid} ({mode_lbl})", client_ip(request))
         return JSONResponse(body, status_code=st)
 
     return app

@@ -183,21 +183,22 @@ def build_pipeline_card(result: dict[str, Any]) -> dict[str, Any]:
     crawl_status = crawl.get("status") or "-"
 
     ok = status == "ok"
-    title = "区域报表已生成" if ok else f"区域报表失败（{status}）"
+    status_cn = "已完成" if ok else ("同步异常" if status else "未知")
+    title = "区域报表已生成" if ok else "区域报表同步异常"
     template = "green" if ok else "red"
     download_url = f"{PUBLIC_BASE}/api/report/latest"
 
     lines = [
         f"**周期**：{year} Q{quarter}",
-        f"**状态**：{status}",
-        f"**同步**：{crawl_status}" + (f"（{file_count} 份）" if file_count is not None else ""),
+        f"**状态**：{status_cn}",
+        f"**同步**：{'正常' if crawl_status == 'ok' else crawl_status}" + (f"（共 {file_count} 份业务表）" if file_count is not None else ""),
         f"**开始**：{started}",
         f"**结束**：{finished}",
     ]
     if report_name:
         lines.append(f"**文件**：{report_name}")
     if error:
-        lines.append(f"**错误**：{error[:400]}")
+        lines.append(f"**原因**：{error[:400]}")
     elements: list[dict[str, Any]] = [
         {
             "tag": "div",
@@ -239,6 +240,8 @@ def _collect_im_people(
     include_national: bool = True,
     extra_recipients: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, str]]:
+    from reportdb.recipients import build_name_lookup, resolve_person_name
+
     people: list[dict[str, str]] = []
     seen: set[str] = set()
     raw_items: list[dict[str, Any]] = []
@@ -248,8 +251,11 @@ def _collect_im_people(
         raw_items.extend(load_national_recipients())
     if extra_recipients:
         raw_items.extend(extra_recipients)
+    name_map = build_name_lookup()
     for item in raw_items:
         if not isinstance(item, dict):
+            continue
+        if item.get("enabled") is False:
             continue
         oid = str(item.get("open_id") or "").strip()
         ph = normalize_mobile(item.get("phone") or "")
@@ -257,8 +263,15 @@ def _collect_im_people(
         if not key or key in seen:
             continue
         seen.add(key)
+        real_name = resolve_person_name(
+            item.get("name") or "",
+            open_id=oid,
+            phone=ph,
+            fallback="外部联系人",
+            name_map=name_map,
+        )
         people.append({
-            "name": str(item.get("name") or "").strip() or (f"尾号{ph[-4:]}" if len(ph) >= 4 else oid),
+            "name": real_name,
             "phone": ph,
             "open_id": oid,
             "role": str(item.get("role") or "national"),

@@ -3,7 +3,10 @@
 <header class="ant-page-header">
   <div class="ant-page-header-heading">
     <h1>修改密码</h1>
-    <div class="ant-page-header-sub">用户名：<b>{{ user.username }}</b> · 角色：{{ {'admin':'管理员','readonly_admin':'只读管理员','supervisor':'督导'}.get(user.role,'查看者') }}</div>
+    <div class="ant-page-header-meta">
+      <span class="ant-tag">{{ person_name(user.display_name, user.username) }}</span>
+      <span class="ant-tag">{{ {'admin':'管理员','readonly_admin':'只读管理员','supervisor':'督导'}.get(user.role,'查看者') }}</span>
+    </div>
   </div>
 </header>
 

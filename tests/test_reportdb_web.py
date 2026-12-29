@@ -131,14 +131,14 @@ def test_reportdb_and_district_notifications_management(client, viewer, tmp_path
     assert hdr_m.group(0).count('href="/notifications"') == 1, "顶栏「通知管理」不应重复出现"
 
     excl_html = client.get("/settings/exclusion-rules").text
-    assert "不影响消息提醒" in excl_html
+    assert 'class="ant-page-header-sub"' not in excl_html
     assert 'href="/notifications"' in excl_html
 
     r_page = client.get("/notifications")
     assert r_page.status_code == 200
     assert "通知管理" in r_page.text
+    assert "全国收件人" in r_page.text
     assert "督导提交指标修正或剔除申请提醒" in r_page.text
-    assert "/settings/exclusion-rules" in r_page.text
     assert "▼" not in r_page.text and "▾" not in r_page.text
 
     # 普通只读 viewer 可查看但不可修改
@@ -211,8 +211,8 @@ def test_reportdb_and_district_notifications_management(client, viewer, tmp_path
     assert dms_resp.status_code == 200
     dms_html = dms_resp.get_data(as_text=True)
     assert "通知管理" in dms_html
+    assert "全国收件人" in dms_html
     assert "业务数据同步与区域日报完成通知" in dms_html
-    assert 'href="/contacts"' in dms_html
     assert "▼" not in dms_html and "▾" not in dms_html
 
     # 停用 sync_completed 规则后，首页与 /api/status 立即同步为关闭且不冲突
@@ -241,9 +241,11 @@ def test_reportdb_and_district_notifications_management(client, viewer, tmp_path
     monkeypatch.setattr(dms_wc, "_district_can_edit_notify", lambda: False)
     assert dms_client.post("/contacts/national/add", data={"name": "测试", "phone": "13800000000"}).status_code == 403
     assert dms_client.post("/contacts/national/delete", data={"name": "测试", "phone": "13800000000"}).status_code == 403
+    assert dms_client.post("/api/national-recipients", json={"name": "测试", "phone": "13800000000"}).status_code == 403
     assert dms_client.post("/api/settings", json={"year": 2026, "quarter": 4}).status_code == 403
     contacts_ro = dms_client.get("/contacts").get_data(as_text=True)
-    assert "/contacts/national/add" not in contacts_ro
+    assert 'id="btn-add-national"' not in contacts_ro
+    assert "<th>手机号</th>" not in contacts_ro
     assert 'href="/notifications"' in contacts_ro
 
 
@@ -402,6 +404,84 @@ def test_reportdb_exemption_notify_dispatches_all_reviewed_and_resolves_admin(tm
     assert ("admin", "13900009999") in roles_found
     assert ("applicant", "13700007777") in roles_found
     assert ("supervisor", "13700007777") in roles_found
+    assert dispatched[0]["context"]["申请人"] == "张督导"
+
+    # 页面展示全部解析为真实姓名，严禁直接暴露 11 位登录手机号
+    for path_chk in ("/admin/users", "/admin/users/2/stores", "/admin/exemptions?status=", "/admin/exemptions/1", "/account/password"):
+        page_html = adm.get(path_chk).text
+        assert "13800008888" not in page_html, (path_chk, "不应暴露管理员手机号")
+        assert "13700007777" not in page_html, (path_chk, "不应暴露督导手机号")
+        assert 'class="ant-page-header-sub"' not in page_html, path_chk
+    assert "张督导" in adm.get("/admin/exemptions?status=").text
+    assert "超级管理员" in adm.get("/admin/exemptions/1").text
+
+
+def test_national_recipients_crud_and_no_phone_exposure(client, viewer, tmp_path, monkeypatch):
+    import sys
+    from pathlib import Path
+
+    scripts_dir = str(Path(__file__).resolve().parent.parent / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import directory_sync as dsync
+    import reportdb.recipients as rmod
+    import scripts.web_console as dms_wc
+
+    nat_file = tmp_path / "national_recipients.json"
+    dir_file = tmp_path / "store_directory.json"
+    dir_file.write_text(
+        '{"stores":[{"code":"S01","name":"武汉光谷店","region":"华中","supervisor":{"name":"张督导","phone":"13700001111","open_id":"ou_sup_1"},"service_managers":[{"name":"李经理","phone":"13600002222","open_id":"ou_mgr_1"}]}]}',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MHERO_NATIONAL_RECIPIENTS_PATH", str(nat_file))
+    monkeypatch.setenv("MHERO_CONTACTS_EXPORT_PATH", str(dir_file))
+    monkeypatch.setattr(dsync, "NATIONAL_PATH", nat_file)
+    monkeypatch.setattr(rmod, "_default_resolve_phone_to_open_id", lambda ph: "ou_ext_1" if ph == "13900003333" else "")
+
+    # 1) /report/ 全国收件人 CRUD + RBAC + 零手机号泄露
+    assert viewer.get("/api/national-recipients").status_code == 200
+    assert viewer.post("/api/national-recipients", json={"name": "越权", "phone": "13900003333"}).status_code == 403
+
+    r_add_dir = client.post("/api/national-recipients", json={"name": "张督导", "open_id": "ou_sup_1", "note": "华中"})
+    assert r_add_dir.status_code == 200 and r_add_dir.json()["ok"] is True
+    item1 = r_add_dir.json()["item"]
+    assert item1["name"] == "张督导" and item1["feishu_matched"] is True and "phone" not in item1
+
+    r_add_ext = client.post("/api/national-recipients", json={"name": "王运营", "phone": "13900003333", "note": "全国"})
+    assert r_add_ext.status_code == 200
+    item2 = r_add_ext.json()["item"]
+    assert item2["name"] == "王运营" and item2["feishu_matched"] is True and "phone" not in item2
+
+    # 编辑备注无需重填手机号
+    r_edit = client.post("/api/national-recipients", json={"id": item2["id"], "name": "王运营", "note": "全国总控"})
+    assert r_edit.status_code == 200 and r_edit.json()["item"]["note"] == "全国总控"
+
+    # 停用后不参与活跃全国收件人投递
+    r_tog = client.post(f"/api/national-recipients/{item2['id']}/toggle", json={"enabled": False})
+    assert r_tog.status_code == 200 and r_tog.json()["item"]["enabled"] is False
+    active = rmod.load_active_national_recipients(path=nat_file)
+    assert [x["name"] for x in active] == ["张督导"]
+
+    # GET 接口与渲染页面绝不暴露任何明文手机号
+    cfg_resp = client.get("/api/national-recipients")
+    assert cfg_resp.status_code == 200
+    for secret_phone in ("13700001111", "13600002222", "13900003333"):
+        assert secret_phone not in cfg_resp.text
+        assert secret_phone not in client.get("/notifications").text
+
+    # 2) /dms/ 共享同一份全国收件人数据与 CRUD + /dms/contacts 零手机号列
+    dms_client = dms_wc.app.test_client()
+    contacts_html = dms_client.get("/contacts").get_data(as_text=True)
+    assert "张督导" in contacts_html and "李经理" in contacts_html
+    assert "<th>手机号</th>" not in contacts_html
+    for secret_phone in ("13700001111", "13600002222", "13900003333"):
+        assert secret_phone not in contacts_html
+
+    r_del = dms_client.post(f"/api/national-recipients/{item1['id']}/delete")
+    assert r_del.status_code == 200 and len(r_del.get_json()["items"]) == 1
+
+    r_del2 = client.delete(f"/api/national-recipients/{item2['id']}")
+    assert r_del2.status_code == 200 and r_del2.json()["items"] == []
 
 
 def test_exports(client):
@@ -437,14 +517,14 @@ def test_ui_copy_has_no_internal_jargon(client):
 
     root = Path(__file__).resolve().parent.parent
     for rel in ("templates/dashboard.html", "templates/contacts.html", "templates/base.html",
-                "app/static/index.html", "app/static/app.js"):
+                "templates/notifications.html", "app/static/index.html", "app/static/app.js"):
         txt = (root / rel).read_text(encoding="utf-8")
-        for bad in ("浏览器会话", "内置模板", "${t.path}", "爬虫", "爬取", "▼", "▾", '#i-down"', '#i-up"', "nav-meta"):
+        for bad in ("浏览器会话", "内置模板", "${t.path}", "爬虫", "爬取", "▼", "▾", '#i-down"', '#i-up"', "nav-meta", "ant-page-header-sub"):
             assert bad not in txt, (rel, bad)
     for p in (root / "reportdb" / "templates").glob("*.html"):
         txt = p.read_text(encoding="utf-8")
         for bad in ("已脱敏：VIN", "已授权完整视图", "客户级字段已脱敏", "（{{ backend_name }}）",
-                    "{{ u.auth_source }}", "▼", "▾", '#i-down"', '#i-up"'):
+                    "{{ u.auth_source }}", "▼", "▾", '#i-down"', '#i-up"', "ant-page-header-sub"):
             assert bad not in txt, (p.name, bad)
     weekly_tpl = (root / "reportdb" / "templates" / "weekly.html").read_text(encoding="utf-8")
     assert "details.weekly-audit > summary::-webkit-details-marker" in weekly_tpl

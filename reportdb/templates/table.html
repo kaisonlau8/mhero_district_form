@@ -4,8 +4,7 @@
 <header class="ant-page-header">
   <div class="ant-page-header-heading">
     <h1>{{ title }}</h1>
-    <div class="ant-page-header-sub">{{ desc }}</div>
-    <div class="ant-page-header-meta">计算于 {{ computed_at }} · 点击表头可排序；合计行始终在最下方。</div>
+    <div class="ant-page-header-meta">计算于 {{ computed_at }}</div>
   </div>
   <div class="ant-page-header-actions">{% set xl_url = export_url %}{% set xl_fixed = true %}{% include "_export_btn.html" %}</div>
 </header>

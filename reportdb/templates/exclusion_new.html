@@ -3,7 +3,6 @@
 <header class="ant-page-header">
   <div class="ant-page-header-heading">
     <h1>申请剔除</h1>
-    <div class="ant-page-header-sub">整辆车（VIN）从所有指标里去掉，永久生效</div>
     <div class="ant-page-header-meta"><span class="ant-tag ant-tag-processing"><svg class="ai" aria-hidden="true"><use href="#i-clock-circle"/></svg>快照 {{ date }}</span>{% if scoped %}<span class="ant-tag">仅限自己负责的 {{ scope_n }} 家门店</span>{% endif %}</div>
   </div>
   <div class="ant-page-header-actions">{% set xl_url = "/export/exclusions/new.xlsx" %}{% set xl_fixed = false %}{% include "_export_btn.html" %}</div>
@@ -27,7 +26,7 @@
 </div>
 
 <div class="ant-card">
-  <div class="ant-card-head"><h2 class="ant-card-head-title">车辆</h2><div class="ant-card-head-sub ds-card-desc">按 VIN 去重，最多显示 200 条，逐辆填写理由后提交</div></div>
+  <div class="ant-card-head"><h2 class="ant-card-head-title">待申请车辆</h2></div>
   <div class="ant-card-body">
   <div class="tw ant-table-wrap"><table class="sticky1" data-freeze-vin><thead><tr><th class="nosort num">#</th><th class="nosort" data-card-title>VIN</th><th class="nosort">门店编码</th><th class="nosort">门店名称</th><th class="nosort">归属区域</th><th class="nosort">涉及指标</th><th class="nosort">已有申请</th><th class="nosort row-reason-h">申请剔除理由（必填）</th><th class="nosort row-action-h">操作</th></tr></thead><tbody>
   {% for c in cands %}{% set fid = 'x' ~ loop.index %}<tr id="r-{{ c.vin_key }}"><td class="num">{{ loop.index }}</td><td>{{ c.vin_show }}</td><td>{{ c.store_code or '' }}</td><td>{{ c.store_name or '' }}</td><td>{{ c.region or '' }}</td><td>{{ c.inds|join('、') }}</td><td>{% if c.req %}<span class="ant-tag {{ {'pending':'ant-tag-warning','approved':'ant-tag-success','rejected':'ant-tag-error'}.get(c.req.status,'ant-tag') }}">{{ kind_cn[c.req.kind] }}{{ status_cn[c.req.status] }}</span>{% else %}<span class="muted">—</span>{% endif %}</td><td class="row-reason"><input class="ant-input" form="{{ fid }}" style="width:100%;min-width:220px" name="xreason_{{ c.vin_key }}" maxlength="500" required placeholder="例如：出口车，DMS 没标出口" aria-label="理由 {{ c.vin_key }}" oninput="this.setCustomValidity('')" oninvalid="this.setCustomValidity('请填写申请理由（必填）')">{% if row == c.vin_key and (err or msg) %}<div class="row-msg {{ 'row-msg-ok' if ok else 'row-msg-err' }}" role="alert">{{ msg or err }}</div>{% endif %}</td><td class="row-action" data-cards-full><form id="{{ fid }}" method="post" action="/exclusions/request" class="row-form" onsubmit="return confirm('确认提交这一辆车的剔除申请？批准后这辆车在所有指标里都不再计入（分子分母都不计），永久生效')"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="date" value="{{ date }}"><input type="hidden" name="back" value="{{ back_url }}"><button class="ant-btn ant-btn-primary" type="submit">提交申请</button></form></td></tr>

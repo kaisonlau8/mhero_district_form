@@ -14,7 +14,6 @@
 <form class="ant-card ant-login-card" method="post" action="/login" autocomplete="on">
   <img class="ant-login-logo" src="/ds/brand/logo-blue.png" srcset="/ds/brand/logo-blue@2x.png 2x" alt="猛士" height="28">
   <h1>区域报表</h1>
-  <p class="ant-login-sub">请登录后查看</p>
   {% if error %}<div class="ant-alert ant-alert-error" style="margin-bottom:12px"><span class="ant-alert-icon"><svg class="ai" aria-hidden="true"><use href="#i-close-circle"/></svg></span><div class="ant-alert-content">{{ error }}</div></div>{% endif %}
   {% if password_login %}
   <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="next" value="{{ next }}">

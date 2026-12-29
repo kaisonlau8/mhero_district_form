@@ -42,7 +42,6 @@
 
 <div class="card">
   <h2>业务数据目录与同步</h2>
-  <p class="muted" style="margin-bottom:12px;">每日 08:30 同步保养提醒、备件库存与服务管理报表，09:50 与 16:50 同步事故维修工单；也可按需手动同步。</p>
   <div class="actions">
     <button class="btn btn-primary" id="btn-sync-all" type="button" onclick="triggerHubSync('all')"><svg class="ai" aria-hidden="true"><use href="#i-reload"/></svg>同步全部业务数据</button>
     <button class="btn btn-outline" id="btn-sync-reminders" type="button" onclick="triggerHubSync('maintenance_reminders')">同步保养提醒任务</button>
@@ -89,7 +88,6 @@
 
 <div class="card">
   <h2>区域日报参数与生成</h2>
-  <p class="muted" style="margin-bottom:12px;">每日 08:30 按以下周期同步售后源表并生成区域各指标日报。</p>
   <div class="field">
     <label for="year">年份</label>
     <input class="ant-input" id="year" type="number" value="{{ year }}" min="2020" max="2100" />
@@ -116,8 +114,6 @@
     <button class="btn btn-outline" id="btn-skip" type="button" onclick="runPipeline(true)"><svg class="ai" aria-hidden="true"><use href="#i-reload"/></svg>使用当前数据生成日报</button>
     <a class="btn btn-outline" href="/api/report/latest" download id="latestReportLink" {% if not latest_report %}style="display:none"{% endif %}><svg class="ai" aria-hidden="true"><use href="#i-download"/></svg>下载日报</a>
   </div>
-  {% if engine_reportdb %}<p class="muted">当前模式：<b>系统统一计算</b>，日报汇总完成后按「通知管理」规则执行推送。</p>
-  {% else %}<p class="muted">导出与飞书推送均为完整公式版。</p>{% endif %}
 </div>
 
 <div class="card">
@@ -172,7 +168,6 @@
 
 {% if not engine_reportdb %}<div class="card">
   <h2>标准模板</h2>
-  <p class="muted" style="margin-bottom:12px;">如需更新日报模板，可在此上传新文件（原模板将自动备份）。</p>
   <div id="templateInfo" class="muted" data-ds-skeleton style="margin-bottom:12px;">加载中…</div>
   <div class="actions">
     <input class="ant-input" id="templateFile" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />

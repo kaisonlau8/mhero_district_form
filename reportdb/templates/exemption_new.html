@@ -3,7 +3,6 @@
 <header class="ant-page-header">
   <div class="ant-page-header-heading">
     <h1>申请修正结果</h1>
-    <div class="ant-page-header-sub">把某指标结果为「否」的车辆改成「是」，仅限本指标</div>
     <div class="ant-page-header-meta"><span class="ant-tag ant-tag-processing"><svg class="ai" aria-hidden="true"><use href="#i-clock-circle"/></svg>快照 {{ date }}</span>{% if scoped %}<span class="ant-tag">仅限自己负责的 {{ scope_n }} 家门店</span>{% endif %}</div>
   </div>
   <div class="ant-page-header-actions">{% set xl_url = "/export/exemptions/new.xlsx" %}{% set xl_fixed = false %}{% include "_export_btn.html" %}</div>
@@ -29,7 +28,7 @@
 </div>
 
 <div class="ant-card">
-  <div class="ant-card-head"><h2 class="ant-card-head-title">结果为「否」的车辆</h2><div class="ant-card-head-sub ds-card-desc">{{ ind.title }}，最多显示 200 条，逐辆填写理由后提交</div></div>
+  <div class="ant-card-head"><h2 class="ant-card-head-title">结果为「否」的车辆 · {{ ind.title }}</h2></div>
   <div class="ant-card-body">
   <div class="tw ant-table-wrap"><table class="sticky1" data-freeze-vin><thead><tr><th class="nosort num">#</th>{% set NS = namespace(t=false) %}{% for c, l in cols %}{% if not NS.t and (c == 'vin' or c == 'store_name') %}{% set NS.t = true %}<th class="nosort" data-card-title>{{ l }}</th>{% else %}<th class="nosort">{{ l }}</th>{% endif %}{% endfor %}<th class="nosort">已有申请</th><th class="nosort row-reason-h">申请修正结果理由（必填）</th><th class="nosort row-action-h">操作</th></tr></thead><tbody>
   {% for c in cands %}{% set fid = 'f' ~ c.row_no %}<tr id="r-{{ c.row_no }}"><td class="num">{{ c.row_no }}</td>{% for k, l in cols %}<td>{{ c.full[k] if c.full[k] is not none else '' }}</td>{% endfor %}<td>{% if c.req %}<span class="ant-tag {{ {'pending':'ant-tag-warning','approved':'ant-tag-success','rejected':'ant-tag-error'}.get(c.req.status,'ant-tag') }}">{{ kind_cn[c.req.kind] }}{{ status_cn[c.req.status] }}</span>{% else %}<span class="muted">—</span>{% endif %}</td><td class="row-reason"><input class="ant-input" form="{{ fid }}" style="width:100%;min-width:220px" name="reason_{{ c.row_no }}" maxlength="500" required placeholder="例如：出口车，挂靠本店" aria-label="理由 {{ c.vin }}" oninput="this.setCustomValidity('')" oninvalid="this.setCustomValidity('请填写申请理由（必填）')">{% if row == c.row_no|string and (err or msg) %}<div class="row-msg {{ 'row-msg-ok' if ok else 'row-msg-err' }}" role="alert">{{ msg or err }}</div>{% endif %}</td><td class="row-action" data-cards-full><form id="{{ fid }}" method="post" action="/exemptions/request" class="row-form" onsubmit="return confirm('确认提交这一辆车的修正结果申请？批准后该车在本指标上长期按「是」计算（分母不变）')"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="indicator" value="{{ indicator }}"><input type="hidden" name="date" value="{{ date }}"><input type="hidden" name="back" value="{{ back_url }}"><button class="ant-btn ant-btn-primary" type="submit">提交申请</button></form></td></tr>

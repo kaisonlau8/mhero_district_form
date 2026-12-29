@@ -2,8 +2,7 @@
 {% block body %}
 <header class="ant-page-header">
   <div class="ant-page-header-heading">
-    <h1>{{ u.display_name or u.username }} 可申请的门店</h1>
-    <div class="ant-page-header-sub">按「猛士联络人」中的督导关系自动匹配（账号 {{ u.username }} / 督导 {{ u.supervisor_name or '—' }}）。</div>
+    <h1>{{ person_name(u.display_name or u.username, u.username) }} 可申请的门店</h1>
   </div>
   <div class="ant-page-header-actions">
     {% set xl_url = "/export/admin/users/" ~ u.id ~ "/stores.xlsx" %}{% set xl_fixed = false %}{% include "_export_btn.html" %}
@@ -15,7 +14,7 @@
 <div class="ant-card">
   <div class="ant-card-body">
   <form method="get" class="ant-filter-bar"><div class="ant-filter-item"><label>区域</label><select class="ant-select" name="region" onchange="this.form.submit()"><option value="">全部</option>{% for r in regions %}<option {% if r==region %}selected{% endif %}>{{ r }}</option>{% endfor %}</select></div>
-  <span class="ant-filter-hint">已匹配 {{ by_name|length }} 家；要调整请修改飞书联络表的「督导 / 督导手机号」，次日同步后生效</span></form>
+  <span class="ant-filter-hint">已匹配 {{ by_name|length }} 家</span></form>
   </div>
 </div>
 

@@ -3,7 +3,6 @@
 <header class="ant-page-header">
   <div class="ant-page-header-heading">
     <h1>导入猛士周报</h1>
-    <div class="ant-page-header-sub">请填写报表对应的统计期间、收款类型与导出时间。</div>
   </div>
   <div class="ant-page-header-actions"><a class="ant-btn" href="../weekly?{% if week %}week={{ week|urlencode }}&amp;{% endif %}tab={{ tab }}"><svg class="ai" aria-hidden="true"><use href="#i-arrow-left"/></svg>返回周报</a></div>
 </header>
@@ -11,7 +10,6 @@
 <div class="ant-card">
   <div class="ant-card-head"><h2 class="ant-card-head-title">经营报表（收款 · 日报）</h2></div>
   <div class="ant-card-body">
-    <p class="muted" style="margin-bottom:14px">上传全国或区域经营报表，系统按季度环比周期归档，已导入的历史年度报表保持不变。</p>
     <form method="post" action="import" enctype="multipart/form-data">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <input type="hidden" name="kind" value="operation">
@@ -48,11 +46,6 @@
       <p style="margin:14px 0 16px"><label class="ant-checkbox"><input type="checkbox" name="allow_revision" value="1"> 保留旧快照并写入新修订</label></p>
       <button class="ant-btn ant-btn-primary" type="submit"><svg class="ai" aria-hidden="true"><use href="#i-upload"/></svg>导入经营 Excel</button>
     </form>
-  </div>
-</div>
-<div class="ant-card">
-  <div class="ant-card-body">
-    <p>服务考核指标无需在此导入，周报会自动汇总本周服务考核数据；暂无数据时显示待计算。</p>
   </div>
 </div>
 {% endblock %}

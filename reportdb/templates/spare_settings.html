@@ -4,7 +4,7 @@
 <header class="ant-page-header">
   <div class="ant-page-header-heading">
     <h1>常备件名单设置</h1>
-    <div class="ant-page-header-meta">当前生效：<b>v{{ active.id }}</b>（自 {{ active.effective_from }} 起 · {{ fmt_src(active['source']) }} · {{ active.created_by }}） · 共 {{ active['items']|length }} 个备件，其中计入分母 {{ active['items']|selectattr('counted')|list|length }} 个</div>
+    <div class="ant-page-header-meta">当前生效：<b>v{{ active.id }}</b>（自 {{ active.effective_from }} 起 · {{ fmt_src(active['source']) }} · {{ person_name(active.created_by) }}） · 共 {{ active['items']|length }} 个备件，其中计入分母 {{ active['items']|selectattr('counted')|list|length }} 个</div>
   </div>
   <div class="ant-page-header-actions">
     {% set xl_url = "/export/admin/spare-settings.xlsx" %}{% set xl_fixed = true %}{% include "_export_btn.html" %}
@@ -16,7 +16,7 @@
 {% if err %}<div class="ant-alert ant-alert-error"><span class="ant-alert-icon"><svg class="ai" aria-hidden="true"><use href="#i-close-circle"/></svg></span><div class="ant-alert-content">{{ err }}</div></div>{% endif %}
 
 <div class="ant-card">
-  <div class="ant-card-head"><h2 class="ant-card-head-title">上传新名单 <span class="ant-card-head-sub">上传后先预览与库存的匹配情况，确认后才会生效</span></h2></div>
+  <div class="ant-card-head"><h2 class="ant-card-head-title">上传新名单</h2></div>
   <div class="ant-card-body">
   <form method="get" action="/tables/spare-parts" class="ant-filter-bar"><div class="ant-filter-item"><label>区域</label><select class="ant-select" name="region" onchange="this.form.submit()"><option value="">全部</option>{% for r in regions %}<option>{{ r }}</option>{% endfor %}</select></div><span class="ant-filter-hint">选区域后跳到「常备件备库率」，按该区域查看各店备库情况（名单本身对所有区域通用）</span></form>
   <form method="post" action="/settings/spare-parts/upload" enctype="multipart/form-data" class="ant-filter-bar ant-mt-2">
@@ -37,10 +37,10 @@
 </div>
 
 <div class="ant-card">
-  <div class="ant-card-head"><h2 class="ant-card-head-title">版本历史与回滚 <span class="ant-card-head-sub">回滚 = 把旧版本复制为新版本并从指定日期起生效</span></h2></div>
+  <div class="ant-card-head"><h2 class="ant-card-head-title">版本历史与回滚</h2></div>
   <div class="ant-card-body">
   <div class="tw ant-table-wrap ds-collapse" data-ds-title="版本历史与回滚"><table><thead><tr><th class="nosort">版本</th><th class="nosort">生效日期</th><th class="nosort">创建</th><th class="nosort">来源</th><th class="nosort num">备件数/计入</th><th class="nosort">备注</th><th class="nosort">操作</th></tr></thead><tbody>
-  {% for h in history %}<tr><td>v{{ h.id }}{% if h.id==active.id %} <span class="ant-tag ant-tag-success">生效中</span>{% endif %}</td><td>{{ h.effective_from }}</td><td>{{ h.created_at }} · {{ h.created_by }}</td><td>{{ fmt_src(h['source']) }}</td><td class="num">{{ h.n_items }} / {{ h.n_counted }}</td><td>{{ h.note or '' }}</td>
+  {% for h in history %}<tr><td>v{{ h.id }}{% if h.id==active.id %} <span class="ant-tag ant-tag-success">生效中</span>{% endif %}</td><td>{{ h.effective_from }}</td><td>{{ h.created_at }} · {{ person_name(h.created_by) }}</td><td>{{ fmt_src(h['source']) }}</td><td class="num">{{ h.n_items }} / {{ h.n_counted }}</td><td>{{ h.note or '' }}</td>
     <td><div class="ant-flex"><a class="ant-btn ant-btn-sm" href="/settings/spare-parts/template.xlsx?version={{ h.id }}"><svg class="ai" aria-hidden="true"><use href="#i-download"/></svg>下载</a>
       <form method="post" action="/settings/spare-parts/rollback" class="ant-flex" onsubmit="return confirm('确认回滚到 v{{ h.id }}？会生成新版本并重算历史快照')"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="list_id" value="{{ h.id }}">
         <input class="ant-input" type="date" name="effective_from" value="{{ today }}" required style="width:140px"><button class="ant-btn ant-btn-sm"><svg class="ai" aria-hidden="true"><use href="#i-undo"/></svg>回滚到此版本</button></form></div></td></tr>

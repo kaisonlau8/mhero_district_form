@@ -4,7 +4,7 @@
 <header class="ant-page-header">
   <div class="ant-page-header-heading">
     <h1>{{ ds.title }}</h1>
-    <div class="ant-page-header-sub">{% if filters_on %}筛选后 {{ total }} 行{% else %}共 {{ total }} 行{% endif %}</div>
+    <div class="ant-page-header-meta"><span class="ant-tag">{% if filters_on %}筛选后 {{ total }} 行{% else %}共 {{ total }} 行{% endif %}</span></div>
   </div>
   <div class="ant-page-header-actions"><a class="btn btn-export" href="{{ export_url }}" title="导出当前筛选结果为 Excel"><svg class="ai" aria-hidden="true"><use href="#i-download"/></svg>导出 Excel（当前筛选）</a></div>
 </header>

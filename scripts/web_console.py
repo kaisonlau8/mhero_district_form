@@ -846,32 +846,97 @@ def healthz():
 
 @app.get("/contacts")
 def contacts_page():
-    from directory_sync import national_rows_for_page
+    from directory_sync import NATIONAL_PATH, national_rows_for_page
+    from reportdb.recipients import staff_options_for_ui, store_contacts_for_ui
 
     return render_template(
         "contacts.html",
         national_list=national_rows_for_page(),
+        store_contacts=store_contacts_for_ui(),
+        staff_options=staff_options_for_ui(national_path=NATIONAL_PATH),
         can_edit=_district_can_edit_notify(),
         notify_summary=_current_notify_summary(),
     )
+
+
+@app.get("/api/national-recipients")
+def api_national_recipients_list():
+    from directory_sync import NATIONAL_PATH, national_rows_for_page
+    from reportdb.recipients import staff_options_for_ui
+
+    return jsonify(
+        {
+            "ok": True,
+            "can_edit": _district_can_edit_notify(),
+            "items": national_rows_for_page(),
+            "staff_options": staff_options_for_ui(national_path=NATIONAL_PATH),
+        }
+    )
+
+
+@app.post("/api/national-recipients")
+def api_national_recipients_upsert():
+    if not _district_can_edit_notify():
+        return jsonify({"ok": False, "error": "当前账号无权修改全国收件人"}), 403
+    from directory_sync import NATIONAL_PATH
+    from reportdb.recipients import upsert_national_recipient
+
+    payload = request.get_json(force=True, silent=True) or {}
+    st, body = upsert_national_recipient(
+        payload,
+        actor=_district_notify_actor(),
+        path=NATIONAL_PATH,
+    )
+    return jsonify(body), st
+
+
+@app.post("/api/national-recipients/<rid>/toggle")
+def api_national_recipients_toggle(rid: str):
+    if not _district_can_edit_notify():
+        return jsonify({"ok": False, "error": "当前账号无权修改全国收件人"}), 403
+    from directory_sync import NATIONAL_PATH
+    from reportdb.recipients import toggle_national_recipient
+
+    payload = request.get_json(force=True, silent=True)
+    enabled = bool(payload["enabled"]) if isinstance(payload, dict) and "enabled" in payload else None
+    st, body = toggle_national_recipient(
+        rid,
+        enabled=enabled,
+        actor=_district_notify_actor(),
+        path=NATIONAL_PATH,
+    )
+    return jsonify(body), st
+
+
+@app.route("/api/national-recipients/<rid>/delete", methods=["POST"])
+@app.route("/api/national-recipients/<rid>", methods=["DELETE"])
+def api_national_recipients_delete(rid: str):
+    if not _district_can_edit_notify():
+        return jsonify({"ok": False, "error": "当前账号无权修改全国收件人"}), 403
+    from directory_sync import NATIONAL_PATH
+    from reportdb.recipients import delete_national_recipient
+
+    st, body = delete_national_recipient(rid, path=NATIONAL_PATH)
+    return jsonify(body), st
 
 
 @app.post("/contacts/national/add")
 def contacts_national_add():
     if not _district_can_edit_notify():
         return jsonify({"error": "当前账号无权修改全国收件人"}), 403
-    from directory_sync import load_national_recipients, save_national_recipients
+    from directory_sync import NATIONAL_PATH
+    from reportdb.recipients import upsert_national_recipient
 
     name = str(request.form.get("name") or "").strip()
     phone = str(request.form.get("phone") or "").strip()
-    if name or phone:
-        current = [
-            item
-            for item in load_national_recipients()
-            if item.get("name") != name and item.get("phone") != phone
-        ]
-        current.append({"name": name, "phone": phone, "open_id": ""})
-        save_national_recipients(current)
+    open_id = str(request.form.get("open_id") or "").strip()
+    note = str(request.form.get("note") or "").strip()
+    if name or phone or open_id:
+        upsert_national_recipient(
+            {"name": name, "phone": phone, "open_id": open_id, "note": note},
+            actor=_district_notify_actor(),
+            path=NATIONAL_PATH,
+        )
     return redirect(url_for("contacts_page"))
 
 
@@ -879,14 +944,19 @@ def contacts_national_add():
 def contacts_national_delete():
     if not _district_can_edit_notify():
         return jsonify({"error": "当前账号无权修改全国收件人"}), 403
-    from directory_sync import load_national_recipients, save_national_recipients
+    from directory_sync import NATIONAL_PATH, load_national_recipients, save_national_recipients
+    from reportdb.recipients import delete_national_recipient
 
+    rid = str(request.form.get("id") or "").strip()
+    if rid:
+        delete_national_recipient(rid, path=NATIONAL_PATH)
+        return redirect(url_for("contacts_page"))
     name = str(request.form.get("name") or "").strip()
     phone = str(request.form.get("phone") or "").strip()
     kept = [
         item
-        for item in load_national_recipients()
-        if not (item.get("name") == name and item.get("phone") == phone)
+        for item in load_national_recipients(include_disabled=True)
+        if not (item.get("name") == name and (not phone or item.get("phone") == phone))
     ]
     save_national_recipients(kept, resolve=False)
     return redirect(url_for("contacts_page"))
@@ -1315,22 +1385,29 @@ def _district_can_edit_notify() -> bool:
 
 def _district_notify_actor() -> str:
     from flask import g as _fg
+    from reportdb.recipients import resolve_person_name
 
     sess = getattr(_fg, "mhero_session", None)
     if sess is not None and getattr(sess, "via", "") != "auth-off":
-        return str(getattr(sess, "display", "") or getattr(sess, "name", "") or "管理员")
+        disp = str(getattr(sess, "display", "") or "").strip()
+        uname = str(getattr(sess, "name", "") or "").strip()
+        return resolve_person_name(disp or uname, username=uname, fallback="管理员")
     return "管理员"
 
 
-def _render_district_notifications_page(panel_html: str) -> str:
-    from directory_sync import national_rows_for_page
+def _district_national_extra_top_html() -> str:
+    from directory_sync import NATIONAL_PATH, national_rows_for_page
+    from reportdb.recipients import render_national_recipients_widget, staff_options_for_ui
 
-    return render_template(
-        "notifications.html",
-        panel_html=panel_html,
-        national_list=national_rows_for_page(),
+    return render_national_recipients_widget(
         can_edit=_district_can_edit_notify(),
+        items=national_rows_for_page(),
+        staff_options=staff_options_for_ui(national_path=NATIONAL_PATH),
     )
+
+
+def _render_district_notifications_page(panel_html: str) -> str:
+    return render_template("notifications.html", panel_html=panel_html)
 
 
 try:
@@ -1347,6 +1424,7 @@ try:
         render_page=_render_district_notifications_page,
         can_edit_fn=_district_can_edit_notify,
         actor_fn=_district_notify_actor,
+        extra_top_html_fn=_district_national_extra_top_html,
     )
 except ImportError:  # pragma: no cover
     _district_notify_store = None

@@ -3,7 +3,6 @@
 <header class="ant-page-header">
   <div class="ant-page-header-heading">
     <h1>剔除规则</h1>
-    <div class="ant-page-header-sub">用于指标统计口径的数据剔除：命中的车辆不计入对应指标分子与分母（如出口车），不影响消息提醒</div>
     <div class="ant-page-header-meta">预览基于最新快照 {{ snap or '（无）' }}</div>
   </div>
   <div class="ant-page-header-actions">{% set xl_url = "/export/admin/exclusion-rules.xlsx" %}{% set xl_fixed = false %}{% include "_export_btn.html" %}</div>

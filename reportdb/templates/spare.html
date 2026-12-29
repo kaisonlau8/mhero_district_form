@@ -4,8 +4,7 @@
 <header class="ant-page-header">
   <div class="ant-page-header-heading">
     <h1>常备件备库率</h1>
-    <div class="ant-page-header-sub">{{ desc }}</div>
-    <div class="ant-page-header-meta">计算于 {{ computed_at }} · 备库率 = 库存&gt;0 的计入备件种数 ÷ {{ m.counted_n }}（达标线 {{ (m.threshold*100)|int }}%） · 共 {{ rows|length }} 家 · 名单版本 v{{ m.list.id if m.list else '-' }}（自 {{ m.list.effective_from if m.list else '' }} 起）{% if is_admin %} · <a href="/settings/spare-parts">修改名单</a>{% endif %}</div>
+    <div class="ant-page-header-meta">计算于 {{ computed_at }} · 达标线 {{ (m.threshold*100)|int }}% · 共 {{ rows|length }} 家 · 名单版本 v{{ m.list.id if m.list else '-' }}（自 {{ m.list.effective_from if m.list else '' }} 起）{% if is_admin %} · <a href="/settings/spare-parts">修改名单</a>{% endif %}</div>
   </div>
   <div class="ant-page-header-actions">{% set xl_url = export_url %}{% set xl_fixed = true %}{% include "_export_btn.html" %}</div>
 </header>

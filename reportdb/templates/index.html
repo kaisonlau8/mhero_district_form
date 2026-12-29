@@ -3,8 +3,7 @@
 <header class="ant-page-header">
   <div class="ant-page-header-heading">
     <h1>区域各指标情况一览</h1>
-    <div class="ant-page-header-sub">数据更新 {{ snap.ingested_at or '-' }} · 汇总计算 {{ computed_at }}{% if exempt_total %} · 含已修正 {{ exempt_total }} 行{% endif %}</div>
-    <div class="ant-page-header-meta"><span class="ant-tag ant-tag-processing"><svg class="ai" aria-hidden="true"><use href="#i-clock-circle"/></svg>快照日期 {{ date }}</span>{% if region %}<span class="ant-tag">区域：{{ region }}</span>{% endif %}</div>
+    <div class="ant-page-header-meta"><span class="ant-tag ant-tag-processing"><svg class="ai" aria-hidden="true"><use href="#i-clock-circle"/></svg>快照日期 {{ date }}</span>{% if region %}<span class="ant-tag">区域：{{ region }}</span>{% endif %}{% if exempt_total %}<span class="ant-tag">含已修正 {{ exempt_total }} 行</span>{% endif %}</div>
   </div>
   <form class="ant-page-header-actions" method="get">
     <select class="ant-select" name="region" onchange="this.form.submit()" aria-label="区域"><option value="">全部区域</option>{% for r in regions %}<option {% if r==region %}selected{% endif %}>{{ r }}</option>{% endfor %}</select>

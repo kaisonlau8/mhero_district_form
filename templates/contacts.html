@@ -1,55 +1,413 @@
 {% extends "base.html" %}
-{% block title %}联系人 — 区域报表自动化{% endblock %}
+{% block title %}联系人 — DMS 数据同步控制台{% endblock %}
 {% block content %}
 <style>
-  .form-row { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 16px; }
-  .form-group { display: flex; flex-direction: column; gap: 6px; min-width: 180px; flex: 1 1 180px; }
-  .form-group label { font-size: 13px; color: var(--gray); }
-  .form-group .ant-input { width: 100%; }
+  .c-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+  .c-toolbar input.ant-input { max-width: 280px; width: 100%; height: 36px; padding: 7px 12px; line-height: 20px; }
+  .c-modal-mask {
+    position: fixed; inset: 0; z-index: 1260;
+    background: var(--color-overlay, rgba(15, 23, 42, .45));
+    display: none; align-items: center; justify-content: center; padding: 16px;
+  }
+  .c-modal-mask.is-open { display: flex; }
+  .c-modal-dialog {
+    width: min(560px, 100%); max-height: 88vh;
+    background: var(--ant-color-bg-container, #fff);
+    border: 1px solid var(--ant-color-split, #ebebeb);
+    border-radius: 18px; box-shadow: 0 24px 60px rgba(15, 23, 42, .18);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .c-modal-dialog.is-sm { width: min(440px, 100%); }
+  .c-modal-head {
+    padding: 18px 24px; border-bottom: 1px solid var(--ant-color-split, #ebebeb);
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: none;
+  }
+  .c-modal-head h3 { margin: 0; font-size: 17px; font-weight: 600; color: var(--color-text-primary, #0a0a0a); }
+  .c-modal-form { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; }
+  .c-modal-body {
+    padding: 24px; flex: 1 1 auto; min-height: 0;
+    overflow-y: auto; overscroll-behavior: contain;
+    display: flex; flex-direction: column; gap: 14px;
+  }
+  .c-modal-foot {
+    padding: 16px 24px; border-top: 1px solid var(--ant-color-split, #ebebeb);
+    background: var(--color-background-secondary-default, #fafafa);
+    display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-shrink: 0;
+  }
+  .c-field { display: flex; flex-direction: column; gap: 6px; }
+  .c-field label { font-size: 13px; font-weight: 600; color: var(--color-text-primary, #171717); }
+  .c-field input.ant-input { height: 36px; padding: 7px 12px; line-height: 20px; width: 100%; box-sizing: border-box; }
+  .c-picker { border: 1px solid var(--ant-color-split, #ebebeb); border-radius: 12px; padding: 12px; background: var(--color-background-secondary-default, #fafafa); display: flex; flex-direction: column; gap: 8px; }
+  .c-staff-list { max-height: 176px; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 4px; }
+  .c-staff-opt {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 10px; border-radius: 8px; border: 1px solid transparent;
+    background: var(--ant-color-bg-container, #fff); cursor: pointer; text-align: left; font: inherit; font-size: 13px;
+  }
+  @media (hover: hover) {
+    .c-staff-opt:hover { border-color: var(--color-button-ghost-foreground, #1447e6); background: #eff6ff; }
+  }
+  .c-staff-meta { font-size: 12px; color: var(--color-text-secondary, #737373); }
+  .c-picked { font-size: 13px; color: var(--color-button-ghost-foreground, #1447e6); font-weight: 500; }
+  .c-acts { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 </style>
+
 <header class="ant-page-header">
   <div class="ant-page-header-heading">
-    <h1>全国收件人</h1>
-    <div class="ant-page-header-sub">在「通知管理」勾选全国收件人时，将向以下人员推送日报通知、告警或待办</div>
+    <h1>联系人</h1>
   </div>
-  <div class="ant-page-header-actions">
+  <div class="ant-page-header-actions" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+    {% if can_edit %}
+    <button type="button" class="btn btn-primary" id="btn-add-national"><svg class="ai" aria-hidden="true"><use href="#i-plus"/></svg>新增全国收件人</button>
+    {% endif %}
     <a class="btn btn-outline" href="/notifications"><svg class="ai" aria-hidden="true"><use href="#i-bell"/></svg>通知管理</a>
   </div>
 </header>
+
 <div class="card">
-  {% if can_edit %}
-  <form method="post" action="/contacts/national/add">
-    <div class="form-row">
-      <div class="form-group"><label for="contact-name">姓名</label><input class="ant-input" id="contact-name" name="name" required placeholder="姓名"></div>
-      <div class="form-group"><label for="contact-phone">手机号</label><input class="ant-input" id="contact-phone" name="phone" required placeholder="飞书手机号"></div>
-      <button type="submit" class="btn btn-primary"><svg class="ai" aria-hidden="true"><use href="#i-plus"/></svg>新增/更新</button>
-    </div>
-  </form>
-  {% endif %}
+  <h2>全国收件人</h2>
   <div class="tw ant-table-wrap">
   <table>
-    <thead><tr><th data-card-title>姓名</th><th>手机号</th><th>飞书账号</th>{% if can_edit %}<th>操作</th>{% endif %}</tr></thead>
-    <tbody>
+    <thead>
+      <tr>
+        <th data-card-title>姓名</th>
+        <th>备注</th>
+        <th>飞书账号</th>
+        <th>状态</th>
+        {% if can_edit %}<th>操作</th>{% endif %}
+      </tr>
+    </thead>
+    <tbody id="national-tbody">
     {% for item in national_list %}
     <tr>
-      <td>{{ item.name }}</td>
-      <td>{{ item.phone }}</td>
-      <td>{% if item.resolved %}<span class="badge badge-green">已匹配</span>{% else %}<span class="badge badge-orange">未匹配</span>{% endif %}</td>
+      <td><strong>{{ item.name }}</strong></td>
+      <td>{{ item.note or '—' }}</td>
+      <td>{% if item.feishu_matched %}<span class="badge badge-green">已匹配</span>{% else %}<span class="badge badge-orange">待匹配</span>{% endif %}</td>
+      <td>{% if item.enabled %}<span class="badge badge-green">启用</span>{% else %}<span class="badge">停用</span>{% endif %}</td>
       {% if can_edit %}
       <td>
-        <form method="post" action="/contacts/national/delete" onsubmit="return confirm('确认删除全国收件人：{{ item.name }}？');">
-          <input type="hidden" name="name" value="{{ item.name }}">
-          <input type="hidden" name="phone" value="{{ item.phone }}">
-          <button type="submit" class="btn btn-danger btn-sm"><svg class="ai" aria-hidden="true"><use href="#i-delete"/></svg>删除</button>
-        </form>
+        <div class="c-acts">
+          <button type="button" class="btn btn-outline btn-sm" data-act="edit" data-id="{{ item.id }}">编辑</button>
+          <button type="button" class="btn btn-outline btn-sm" data-act="toggle" data-id="{{ item.id }}">{{ '停用' if item.enabled else '启用' }}</button>
+          <button type="button" class="btn btn-danger btn-sm" data-act="delete" data-id="{{ item.id }}"><svg class="ai" aria-hidden="true"><use href="#i-delete"/></svg>删除</button>
+        </div>
       </td>
       {% endif %}
     </tr>
     {% else %}
-    <tr><td colspan="{{ 4 if can_edit else 3 }}" class="muted">暂无全国收件人</td></tr>
+    <tr><td colspan="{{ 5 if can_edit else 4 }}" class="muted">暂无全国收件人</td></tr>
     {% endfor %}
     </tbody>
   </table>
   </div>
 </div>
+
+{% if store_contacts %}
+<div class="card">
+  <div class="c-toolbar">
+    <h2 style="margin:0">门店联系人</h2>
+    <input type="text" id="store-search" class="ant-input" placeholder="按区域、门店或姓名筛选">
+  </div>
+  <div class="tw ant-table-wrap">
+  <table>
+    <thead>
+      <tr>
+        <th>区域</th>
+        <th data-card-title>门店</th>
+        <th>服务督导</th>
+        <th>售后业务负责人</th>
+        <th>飞书账号</th>
+      </tr>
+    </thead>
+    <tbody id="store-contacts-tbody">
+    {% for s in store_contacts %}
+    <tr data-kw="{{ (s.region ~ ' ' ~ s.name ~ ' ' ~ s.supervisor_name ~ ' ' ~ s.manager_names)|lower }}">
+      <td>{{ s.region or '—' }}</td>
+      <td><strong>{{ s.name }}</strong></td>
+      <td>{{ s.supervisor_name or '—' }}</td>
+      <td>{{ s.manager_names or '—' }}</td>
+      <td>
+        {% if s.manager_matched or s.supervisor_matched %}
+        <span class="badge badge-green">已匹配</span>
+        {% else %}
+        <span class="badge badge-orange">待匹配</span>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>
+{% endif %}
+
+{% if can_edit %}
+<div class="c-modal-mask" id="nat-modal" role="dialog" aria-modal="true" aria-labelledby="nat-modal-title">
+  <div class="c-modal-dialog">
+    <div class="c-modal-head">
+      <h3 id="nat-modal-title">新增全国收件人</h3>
+      <button type="button" class="ds-close" id="nat-modal-close" aria-label="关闭"><svg class="ai" aria-hidden="true"><use href="#i-close"/></svg></button>
+    </div>
+    <form class="c-modal-form" id="nat-form" novalidate>
+      <div class="c-modal-body">
+        <input type="hidden" id="nf-id" value="">
+        <input type="hidden" id="nf-oid" value="">
+        <input type="hidden" id="nf-dkey" value="">
+        <div class="c-picker" id="nf-picker-wrap">
+          <input type="text" id="nf-staff-search" class="ant-input" placeholder="按姓名、区域或门店搜索目录人员">
+          <div class="c-staff-list" id="nf-staff-list"></div>
+          <div class="c-picked" id="nf-picked" style="display:none"></div>
+        </div>
+        <div class="c-field">
+          <label for="nf-name">姓名</label>
+          <input type="text" id="nf-name" class="ant-input" maxlength="40" required placeholder="输入真实姓名或从上方选择">
+        </div>
+        <div class="c-field">
+          <label for="nf-phone">手机号（外部人员必填；目录人员或编辑时留空）</label>
+          <input type="tel" id="nf-phone" class="ant-input" maxlength="20" placeholder="11 位飞书手机号">
+        </div>
+        <div class="c-field">
+          <label for="nf-note">备注（可选）</label>
+          <input type="text" id="nf-note" class="ant-input" maxlength="120" placeholder="如：服务运营">
+        </div>
+      </div>
+      <div class="c-modal-foot">
+        <button type="button" class="btn btn-outline" id="nat-modal-cancel">取消</button>
+        <button type="submit" class="btn btn-primary" id="nat-modal-save">保存</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="c-modal-mask" id="nat-del-modal" role="dialog" aria-modal="true" aria-labelledby="nat-del-title">
+  <div class="c-modal-dialog is-sm">
+    <div class="c-modal-head">
+      <h3 id="nat-del-title">确认删除</h3>
+      <button type="button" class="ds-close" id="nat-del-close" aria-label="关闭"><svg class="ai" aria-hidden="true"><use href="#i-close"/></svg></button>
+    </div>
+    <div class="c-modal-body">
+      <p id="nat-del-msg" style="margin:0;line-height:1.6"></p>
+    </div>
+    <div class="c-modal-foot">
+      <button type="button" class="btn btn-outline" id="nat-del-cancel">取消</button>
+      <button type="button" class="btn btn-danger" id="nat-del-ok">确认删除</button>
+    </div>
+  </div>
+</div>
+{% endif %}
+
+<script id="contacts-boot" type="application/json">{{ {"can_edit": can_edit, "items": national_list, "staff_options": staff_options}|tojson }}</script>
+<script>
+(function(){
+  var bootEl = document.getElementById('contacts-boot');
+  var state = bootEl ? JSON.parse(bootEl.textContent || '{}') : { can_edit: false, items: [], staff_options: [] };
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  }
+  function toast(kind, msg) {
+    if (window.AntFeedback && AntFeedback.message && AntFeedback.message[kind]) AntFeedback.message[kind](msg);
+  }
+
+  var storeSearch = document.getElementById('store-search');
+  if (storeSearch) {
+    storeSearch.addEventListener('input', function(){
+      var q = (storeSearch.value || '').trim().toLowerCase();
+      document.querySelectorAll('#store-contacts-tbody tr').forEach(function(tr){
+        var kw = tr.getAttribute('data-kw') || '';
+        tr.style.display = (!q || kw.indexOf(q) >= 0) ? '' : 'none';
+      });
+    });
+  }
+
+  if (!state.can_edit) return;
+
+  var modal = document.getElementById('nat-modal');
+  var delModal = document.getElementById('nat-del-modal');
+  var pendingDel = null;
+
+  function syncScrollLock() {
+    var open = modal.classList.contains('is-open') || delModal.classList.contains('is-open');
+    document.body.classList.toggle('ds-modal-open', open);
+    document.documentElement.classList.toggle('ds-modal-open', open);
+    document.body.style.overflow = open ? 'hidden' : '';
+    document.documentElement.style.overflow = open ? 'hidden' : '';
+  }
+
+  function renderTable() {
+    var tb = document.getElementById('national-tbody');
+    var items = state.items || [];
+    if (!items.length) {
+      tb.innerHTML = '<tr><td colspan="5" class="muted">暂无全国收件人</td></tr>';
+      return;
+    }
+    tb.innerHTML = items.map(function(it){
+      var on = it.enabled !== false;
+      return '<tr>' +
+        '<td><strong>' + esc(it.name) + '</strong></td>' +
+        '<td>' + esc(it.note || '—') + '</td>' +
+        '<td>' + (it.feishu_matched ? '<span class="badge badge-green">已匹配</span>' : '<span class="badge badge-orange">待匹配</span>') + '</td>' +
+        '<td>' + (on ? '<span class="badge badge-green">启用</span>' : '<span class="badge">停用</span>') + '</td>' +
+        '<td><div class="c-acts">' +
+          '<button type="button" class="btn btn-outline btn-sm" data-act="edit" data-id="' + esc(it.id) + '">编辑</button>' +
+          '<button type="button" class="btn btn-outline btn-sm" data-act="toggle" data-id="' + esc(it.id) + '">' + (on ? '停用' : '启用') + '</button>' +
+          '<button type="button" class="btn btn-danger btn-sm" data-act="delete" data-id="' + esc(it.id) + '"><svg class="ai" aria-hidden="true"><use href="#i-delete"/></svg>删除</button>' +
+        '</div></td></tr>';
+    }).join('');
+  }
+
+  function renderStaff() {
+    var box = document.getElementById('nf-staff-list');
+    var q = (document.getElementById('nf-staff-search').value || '').trim().toLowerCase();
+    var rows = (state.staff_options || []).filter(function(p){
+      if (!q) return true;
+      return (p.name + ' ' + p.role_label + ' ' + p.region + ' ' + p.store_name).toLowerCase().indexOf(q) >= 0;
+    }).slice(0, 30);
+    if (!rows.length) {
+      box.innerHTML = '<div class="muted" style="font-size:12.5px;padding:6px 4px">未找到匹配人员，可直接填写下方姓名与手机号</div>';
+      return;
+    }
+    box.innerHTML = rows.map(function(p){
+      var meta = [p.role_label, p.region, p.store_name].filter(Boolean).join(' · ');
+      return '<button type="button" class="c-staff-opt" data-oid="' + esc(p.open_id || '') + '" data-dkey="' + esc(p.dir_key || '') + '" data-name="' + esc(p.name) + '">' +
+        '<span><strong>' + esc(p.name) + '</strong></span>' +
+        '<span class="c-staff-meta">' + esc(meta) + '</span></button>';
+    }).join('');
+  }
+
+  function openEditModal(item) {
+    var isEdit = !!item;
+    document.getElementById('nat-modal-title').textContent = isEdit ? '编辑全国收件人' : '新增全国收件人';
+    document.getElementById('nf-id').value = isEdit ? (item.id || '') : '';
+    document.getElementById('nf-oid').value = '';
+    document.getElementById('nf-dkey').value = '';
+    document.getElementById('nf-name').value = isEdit ? (item.name || '') : '';
+    document.getElementById('nf-phone').value = '';
+    document.getElementById('nf-note').value = isEdit ? (item.note || '') : '';
+    document.getElementById('nf-staff-search').value = '';
+    document.getElementById('nf-picked').style.display = 'none';
+    document.getElementById('nf-picker-wrap').style.display = isEdit ? 'none' : '';
+    renderStaff();
+    modal.classList.add('is-open');
+    syncScrollLock();
+  }
+  function closeEditModal() {
+    modal.classList.remove('is-open');
+    syncScrollLock();
+  }
+  function closeDelModal() {
+    pendingDel = null;
+    delModal.classList.remove('is-open');
+    syncScrollLock();
+  }
+
+  var addBtn = document.getElementById('btn-add-national');
+  if (addBtn) addBtn.addEventListener('click', function(){ openEditModal(null); });
+  document.getElementById('nat-modal-close').addEventListener('click', closeEditModal);
+  document.getElementById('nat-modal-cancel').addEventListener('click', closeEditModal);
+  modal.addEventListener('click', function(e){ if (e.target === modal) closeEditModal(); });
+  document.getElementById('nf-staff-search').addEventListener('input', renderStaff);
+
+  document.getElementById('nf-staff-list').addEventListener('click', function(e){
+    var btn = e.target.closest('.c-staff-opt');
+    if (!btn) return;
+    var nm = btn.getAttribute('data-name') || '';
+    document.getElementById('nf-name').value = nm;
+    document.getElementById('nf-oid').value = btn.getAttribute('data-oid') || '';
+    document.getElementById('nf-dkey').value = btn.getAttribute('data-dkey') || '';
+    var picked = document.getElementById('nf-picked');
+    picked.textContent = '已选择目录人员：' + nm;
+    picked.style.display = '';
+  });
+
+  document.getElementById('nat-form').addEventListener('submit', async function(e){
+    e.preventDefault();
+    try {
+      var resp = await fetch("/api/national-recipients", {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: document.getElementById('nf-id').value.trim(),
+          name: document.getElementById('nf-name').value.trim(),
+          phone: document.getElementById('nf-phone').value.trim(),
+          open_id: document.getElementById('nf-oid').value.trim(),
+          dir_key: document.getElementById('nf-dkey').value.trim(),
+          note: document.getElementById('nf-note').value.trim()
+        })
+      });
+      var data = await resp.json();
+      if (!resp.ok || !data.ok) throw new Error(data.error || '保存失败');
+      state.items = data.items || [];
+      renderTable();
+      closeEditModal();
+      toast('success', '已保存全国收件人');
+    } catch (err) {
+      toast('error', err.message || '保存失败');
+    }
+  });
+
+  document.getElementById('national-tbody').addEventListener('click', async function(e){
+    var btn = e.target.closest('[data-act]');
+    if (!btn) return;
+    var act = btn.getAttribute('data-act');
+    var rid = btn.getAttribute('data-id');
+    var item = (state.items || []).find(function(x){ return x.id === rid; });
+    if (!item) return;
+    if (act === 'edit') {
+      openEditModal(item);
+    } else if (act === 'toggle') {
+      try {
+        var r = await fetch("/api/national-recipients/" + encodeURIComponent(rid) + "/toggle", {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: !item.enabled })
+        });
+        var d = await r.json();
+        if (!r.ok || !d.ok) throw new Error(d.error || '操作失败');
+        state.items = d.items || [];
+        renderTable();
+        toast('success', item.enabled ? '已停用' : '已启用');
+      } catch (err) {
+        toast('error', err.message || '操作失败');
+      }
+    } else if (act === 'delete') {
+      pendingDel = item;
+      document.getElementById('nat-del-msg').textContent = '确认删除全国收件人「' + (item.name || '') + '」？';
+      delModal.classList.add('is-open');
+      syncScrollLock();
+    }
+  });
+
+  document.getElementById('nat-del-close').addEventListener('click', closeDelModal);
+  document.getElementById('nat-del-cancel').addEventListener('click', closeDelModal);
+  delModal.addEventListener('click', function(e){ if (e.target === delModal) closeDelModal(); });
+  document.getElementById('nat-del-ok').addEventListener('click', async function(){
+    if (!pendingDel) return;
+    var rid = pendingDel.id;
+    closeDelModal();
+    try {
+      var r = await fetch("/api/national-recipients/" + encodeURIComponent(rid) + "/delete", {
+        method: 'POST',
+        credentials: 'same-origin'
+      });
+      var d = await r.json();
+      if (!r.ok || !d.ok) throw new Error(d.error || '删除失败');
+      state.items = d.items || [];
+      renderTable();
+      toast('success', '已删除');
+    } catch (err) {
+      toast('error', err.message || '删除失败');
+    }
+  });
+
+  document.addEventListener('keydown', function(e){
+    if (e.key === 'Escape') {
+      if (delModal.classList.contains('is-open')) closeDelModal();
+      else if (modal.classList.contains('is-open')) closeEditModal();
+    }
+  });
+})();
+</script>
 {% endblock %}

@@ -336,7 +336,7 @@ def test_legacy_web_console_template_management_retired(monkeypatch):
         r = getattr(cl, method)(path)
         assert r.status_code == 410, path
     page = cl.get("/").get_data(as_text=True)
-    assert 'id="templateInfo"' not in page and "系统统一计算" in page
+    assert 'id="templateInfo"' not in page and 'id="templateFile"' not in page
     monkeypatch.delenv("MHERO_REPORT_ENGINE")
     assert cl.get("/api/template").status_code == 200 and 'id="templateInfo"' in cl.get("/").get_data(as_text=True)
 

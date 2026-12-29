@@ -2,10 +2,4 @@
 {% block title %}通知管理 — DMS 数据同步控制台{% endblock %}
 {% block content %}
 {{ panel_html|safe }}
-<div class="ant-alert ant-alert-info ant-mt-3">
-  <span class="ant-alert-icon"><svg class="ai" aria-hidden="true"><use href="#i-info-circle"/></svg></span>
-  <div class="ant-alert-content">
-    本页是 DMS 控制台日报推送与登录掉线告警的统一配置中心。当前已配置全国收件人 <strong>{{ national_list|length if national_list is defined else 0 }}</strong> 人{% if national_list %}（{% for p in national_list[:6] %}{{ p.name or '未命名' }}{% if not loop.last %}、{% endif %}{% endfor %}{% if national_list|length > 6 %}等{% endif %}）{% endif %}，<a class="link" href="/contacts">维护全国收件人</a>。
-  </div>
-</div>
 {% endblock %}

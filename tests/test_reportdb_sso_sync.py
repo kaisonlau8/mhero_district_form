@@ -109,7 +109,7 @@ def test_admin_button_and_page_autosync(env):
     conn.close()
     c = TestClient(app); c.cookies.set("reportdb_session", tok)
     page = c.get("/admin/users").text                                    # page load auto-syncs
-    assert "13700000001" in page and "同步统一账号" in page
+    assert "杨督导" in page and "13700000001" not in page and "同步统一账号" in page
     assert "（oidc）" not in page and "(oidc)" not in page and "oidc ·" not in page
     f.seed("13700000009", "supervisor", ["report"], display="新督导")
     t = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
