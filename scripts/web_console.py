@@ -100,6 +100,7 @@ _mhero_auth_init(
     "district",
     default_mode="off",
     public_get_paths=["/healthz", "/static/brand/*", "/favicon.ico"],
+    userbar=True,
 )
 
 DEFAULT_TEMPLATE_PATH = PLUGIN_ROOT / "app" / "assets" / "report_template.xlsx"
