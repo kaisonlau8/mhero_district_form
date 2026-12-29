@@ -29,13 +29,11 @@
       .nav .menu a:hover { background: var(--color-dropdown-item-hover-background); color: var(--color-text-primary); }
     }
     .nav .menu a.cur { color: var(--color-button-ghost-foreground); background: var(--color-pill-tab-blue-selected-background); font-weight: 600; }
-    .nav-meta { margin-left: auto; color: var(--gray); font-size: 13px; white-space: nowrap; }
     @media (max-width: 860px) {
       .nav .in { padding: 0 16px; height: 100%; min-height: 0; }
       .nav h1 { font-size: 16px; gap: 6px; min-width: 0; }
       .nav .brand-logo { height: 22px; }
       .nav h1 .nav-title-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-      .nav-meta { display: none; }
       .nav .menu a {
         width: 100%;
         min-height: 44px;
@@ -48,26 +46,29 @@
       body:has(.nav.open) { overflow: hidden; }
     }
     .container { max-width: 980px; margin: 24px auto; padding: 0 16px; }
-    .card { padding: 20px; }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 16px; margin-bottom: 16px; }
     .stat { padding: 16px; }
     .stat .num { font: var(--type-title-1); }
     .stat .label { font: var(--type-body-2); }
-    .field { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+    .field { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
     .field label { font-size: 14px; min-width: 72px; color: var(--text); }
-    .field input[type="number"], .field input[type="file"], .actions input[type="file"] {
+    .field input[type="number"] {
       padding: 7px 12px; height: 36px; line-height: 20px; border: 1px solid var(--color-border-button-default);
+      border-radius: var(--radius-2lg); font: var(--type-body); background: var(--card-bg);
+    }
+    .field input[type="file"], .actions input[type="file"] {
+      padding: 5px 10px; height: 36px; line-height: 1.4; border: 1px solid var(--color-border-button-default);
       border-radius: var(--radius-2lg); font: var(--type-body); background: var(--card-bg);
     }
     .check { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; min-height: 36px; }
     .check input { width: 16px; height: 16px; margin: 0; accent-color: var(--color-accent-600); }
     .muted { color: var(--gray); font-size: 13px; }
-    .badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 6px; font-size: 12px; font-weight: 500; }
     .badge-red { background: var(--color-status-rose-background); color: var(--color-status-rose-text); }
     .badge-green { background: var(--color-status-lime-background); color: var(--color-status-lime-text); }
     .badge-orange { background: var(--color-status-yellow-background); color: var(--color-status-yellow-text); }
     th, td { padding: 8px 10px; vertical-align: middle; }
-    .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
+    .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 14px 0 12px; }
+    .actions:last-child { margin-bottom: 0; }
     pre.log {
       background: var(--color-background-secondary-default); color: var(--color-text-primary);
       padding: 12px; border: 1px solid var(--color-separator-border); border-radius: var(--radius-xl);
@@ -95,7 +96,6 @@
       <a href="/" class="{{ 'cur' if request.path == '/' }}" {% if request.path == '/' %}aria-current="page"{% endif %}>控制台</a>
       <a href="/contacts" class="{{ 'cur' if request.path.startswith('/contacts') }}" {% if request.path.startswith('/contacts') %}aria-current="page"{% endif %}>联系人</a>
     </nav>
-    <span class="nav-meta">08:30 / 09:50 / 16:50 定时同步</span>
   </div></header>
   <div class="container"{% if request.path != '/' %} data-ds-back="/" data-ds-back-label="首页"{% endif %}>
     {% block content %}{% endblock %}

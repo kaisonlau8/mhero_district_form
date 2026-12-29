@@ -43,11 +43,48 @@
   table.kpi-sheet td.bad { color: var(--ant-error-text); font-weight: 600; background: var(--ant-error-bg); }
   table.kpi-sheet td.reason { text-align: left; color: var(--color-text-secondary); font: var(--type-body); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .reason-line { margin-top: 12px; font: var(--type-body); color: var(--color-text-secondary); }
-  details.weekly-audit, details.weekly-edit { margin: 10px 0 16px; }
-  details.weekly-audit summary, details.weekly-edit summary { cursor: pointer; color: var(--color-button-ghost-foreground); }
+  details.weekly-audit, details.weekly-edit {
+    margin: 12px 0 16px;
+    background: var(--ant-color-bg-container);
+    border: 1px solid var(--ant-color-split);
+    border-radius: var(--ant-radius-lg);
+  }
+  details.weekly-audit > summary, details.weekly-edit > summary {
+    display: flex;
+    align-items: center;
+    gap: var(--ant-space-2);
+    padding: 10px 14px;
+    min-height: 44px;
+    cursor: pointer;
+    font: var(--type-body-medium);
+    color: var(--ant-color-text);
+    list-style: none;
+  }
+  details.weekly-audit > summary::-webkit-details-marker,
+  details.weekly-edit > summary::-webkit-details-marker { display: none; }
+  details.weekly-audit > summary::after,
+  details.weekly-edit > summary::after {
+    content: '';
+    margin-left: auto;
+    width: 22px;
+    height: 22px;
+    flex: none;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='22' height='22' viewBox='0 0 22 22'%3E%3Crect x='0.5' y='0.5' width='21' height='21' rx='6' fill='%23f5f5f5' stroke='%23e8e8e8'/%3E%3Cpath d='M7.25 9.5 11 13.25 14.75 9.5' fill='none' stroke='%23525252' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat center / 22px 22px;
+    transition: transform .2s var(--ds-motion-ease);
+  }
+  details.weekly-audit[open] > summary,
+  details.weekly-edit[open] > summary { border-bottom: 1px solid var(--ant-color-split); }
+  details.weekly-audit[open] > summary::after,
+  details.weekly-edit[open] > summary::after { transform: rotate(180deg); }
+  details.weekly-audit > p { margin: 0; padding: 10px 14px; color: var(--ant-color-text-secondary); font: var(--type-body-2); }
+  details.weekly-audit > p + p { padding-top: 0; }
+  details.weekly-edit form { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--ant-color-split); }
+  details.weekly-edit form:last-of-type { border-bottom: 0; }
+  details.weekly-edit form > label { display: flex; align-items: flex-start; gap: 10px; flex: 1 1 320px; min-width: 0; font: var(--type-body-medium); }
+  .weekly-week-label { display: inline-flex; align-items: center; gap: 8px; font-size: var(--ant-font-size-table); color: var(--ant-color-text-secondary); }
   table.wshot { width: 100%; border-collapse: collapse; font-size: 13px; }
   table.wshot th, table.wshot td { border: 1px solid var(--color-border-table); padding: 4px 6px; }
-  textarea.note { width: min(420px, 100%); min-height: 44px; }
+  textarea.note { width: min(420px, 100%); min-height: 44px; flex: 1 1 240px; }
   @media (max-width: 860px) {
     .board { padding: 12px; }
     .board h2 { font: var(--type-title-2); }
@@ -64,8 +101,9 @@
     .vname { font-size: 14px; }
     .metric-scroll { overflow-x: auto; }
     .metric-scroll > table.kpi-sheet { min-width: 760px; }
-    details.weekly-edit form { display: grid; gap: 6px; margin: 8px 0; }
-    details.weekly-edit textarea { display: block; }
+    details.weekly-edit form { display: grid; gap: 8px; padding: 10px 12px; }
+    details.weekly-edit form > label { flex-direction: column; gap: 6px; }
+    details.weekly-edit textarea { display: block; width: 100%; }
   }
   .month-scroll { overflow-x: auto; max-width: 100%; }
   table.month-sheet { border-collapse: separate; border-spacing: 0; min-width: 720px; }
@@ -93,7 +131,7 @@
     {% if not demo %}
     <input type="hidden" name="tab" value="{{ tab }}">
     {% if shot %}<input type="hidden" name="view" value="{{ shot }}">{% endif %}
-    <label>周次
+    <label class="weekly-week-label">周次
       <select class="ant-select" name="week" aria-label="周次" onchange="this.form.submit()">
         {% for w in model.weeks %}<option value="{{ w.start }}" {% if w.start == model.week_start %}selected{% endif %}>{{ w.label }}</option>{% endfor %}
       </select>
@@ -280,8 +318,8 @@
     <input type="hidden" name="week" value="{{ model.week_start }}">
     <input type="hidden" name="tab" value="{{ tab }}">
     <input type="hidden" name="region" value="{{ region }}">
-    <label>{{ region }} <textarea class="note" name="body" aria-label="{{ region }}原因">{{ body }}</textarea></label>
-    <button class="ant-btn" type="submit">保存</button>
+    <label>{{ region }} <textarea class="ant-input note" name="body" aria-label="{{ region }}原因">{{ body }}</textarea></label>
+    <button class="ant-btn" type="submit"><svg class="ai" aria-hidden="true"><use href="#i-save"/></svg>保存</button>
   </form>
   {% endfor %}
 </details>

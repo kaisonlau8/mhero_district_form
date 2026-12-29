@@ -6,7 +6,7 @@
   <div class="ant-filter-item"><label>{{ q_label|default('门店') }}</label><input class="ant-input" name="q" value="{{ q }}" placeholder="{{ q_hint|default('名称包含…') }}"></div>
   {{ extra|default('')|safe }}
   <div class="ant-filter-actions">
-    <button class="ant-btn ant-btn-primary" type="submit">筛选</button>
-    <a class="ant-btn" href="?date={{ date }}">重置</a>
+    <button class="ant-btn ant-btn-primary" type="submit"><svg class="ai" aria-hidden="true"><use href="#i-search"/></svg>筛选</button>
+    <a class="ant-btn" href="?date={{ date }}"><svg class="ai" aria-hidden="true"><use href="#i-reload"/></svg>重置</a>
   </div>
 </form>

@@ -2,35 +2,39 @@
 {% block title %}联系人 — 区域报表自动化{% endblock %}
 {% block content %}
 <style>
-  .form-row { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 14px; }
-  .form-group { display: flex; flex-direction: column; gap: 4px; min-width: 180px; }
+  .form-row { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 16px; }
+  .form-group { display: flex; flex-direction: column; gap: 6px; min-width: 180px; flex: 1 1 180px; }
   .form-group label { font-size: 13px; color: var(--gray); }
-  .form-group input { height: 36px; padding: 4px 12px; border: 1px solid var(--border); border-radius: var(--radius-2lg); font-size: 14px; background: var(--card-bg); }
+  .form-group .ant-input { width: 100%; }
 </style>
-<h2 style="font-size:20px; margin-bottom:16px;">全国收件人</h2>
+<header class="ant-page-header">
+  <div class="ant-page-header-heading">
+    <h1>全国收件人</h1>
+    <div class="ant-page-header-sub">报表生成后将同步推送给以下收件人</div>
+  </div>
+</header>
 <div class="card">
-  <h2>全国收件人</h2>
-  <p class="muted">报表生成后将同步推送给以下收件人。</p>
   <form method="post" action="/contacts/national/add">
     <div class="form-row">
-      <div class="form-group"><label>姓名</label><input name="name" required placeholder="姓名"></div>
-      <div class="form-group"><label>手机号</label><input name="phone" required placeholder="飞书手机号"></div>
-      <button type="submit" class="btn btn-primary">新增/更新</button>
+      <div class="form-group"><label for="contact-name">姓名</label><input class="ant-input" id="contact-name" name="name" required placeholder="姓名"></div>
+      <div class="form-group"><label for="contact-phone">手机号</label><input class="ant-input" id="contact-phone" name="phone" required placeholder="飞书手机号"></div>
+      <button type="submit" class="btn btn-primary"><svg class="ai" aria-hidden="true"><use href="#i-plus"/></svg>新增/更新</button>
     </div>
   </form>
+  <div class="tw ant-table-wrap">
   <table>
-    <thead><tr><th>姓名</th><th>手机号</th><th>飞书账号</th><th>操作</th></tr></thead>
+    <thead><tr><th data-card-title>姓名</th><th>手机号</th><th>飞书账号</th><th>操作</th></tr></thead>
     <tbody>
     {% for item in national_list %}
     <tr>
       <td>{{ item.name }}</td>
       <td>{{ item.phone }}</td>
-      <td>{% if item.resolved %}已匹配{% else %}<span class="bad">未匹配</span>{% endif %}</td>
+      <td>{% if item.resolved %}<span class="badge badge-green">已匹配</span>{% else %}<span class="badge badge-orange">未匹配</span>{% endif %}</td>
       <td>
         <form method="post" action="/contacts/national/delete" onsubmit="return confirm('确认删除全国收件人：{{ item.name }}？');">
           <input type="hidden" name="name" value="{{ item.name }}">
           <input type="hidden" name="phone" value="{{ item.phone }}">
-          <button type="submit" class="btn btn-danger btn-sm">删除</button>
+          <button type="submit" class="btn btn-danger btn-sm"><svg class="ai" aria-hidden="true"><use href="#i-delete"/></svg>删除</button>
         </form>
       </td>
     </tr>
@@ -39,5 +43,6 @@
     {% endfor %}
     </tbody>
   </table>
+  </div>
 </div>
 {% endblock %}

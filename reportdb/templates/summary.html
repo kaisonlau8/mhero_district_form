@@ -9,7 +9,7 @@
   </div>
   <div class="ant-page-header-actions">
     <a class="ant-btn" href="/export/home.xlsx?date={{ date }}{% if region %}&region={{ region|urlencode }}{% endif %}&sort={{ home.sort }}" title="导出当前总表（含当前区域与排序）为 Excel"><svg class="ai" aria-hidden="true"><use href="#i-export"/></svg>导出 Excel</a>
-    <a class="ant-btn" href="{{ export_url }}">完整总表</a>
+    <a class="ant-btn" href="{{ export_url }}"><svg class="ai" aria-hidden="true"><use href="#i-download"/></svg>完整总表</a>
   </div>
 </header>
 {% include "_region_bar.html" %}

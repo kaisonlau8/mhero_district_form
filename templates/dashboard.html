@@ -1,7 +1,11 @@
 {% extends "base.html" %}
 {% block title %}控制台 — DMS 数据同步控制台{% endblock %}
 {% block content %}
-<h2 style="font-size:20px; margin-bottom:16px;">DMS 数据同步总览</h2>
+<header class="ant-page-header">
+  <div class="ant-page-header-heading">
+    <h1>DMS 数据同步总览</h1>
+  </div>
+</header>
 
 <div class="grid">
   <div class="stat">
@@ -38,7 +42,7 @@
   <h2>业务数据目录与同步</h2>
   <p class="muted" style="margin-bottom:12px;">每日 08:30 同步保养提醒、备件库存与服务管理报表，09:50 与 16:50 同步事故维修工单；也可按需手动同步。</p>
   <div class="actions">
-    <button class="btn btn-primary" id="btn-sync-all" type="button" onclick="triggerHubSync('all')">同步全部业务数据</button>
+    <button class="btn btn-primary" id="btn-sync-all" type="button" onclick="triggerHubSync('all')"><svg class="ai" aria-hidden="true"><use href="#i-reload"/></svg>同步全部业务数据</button>
     <button class="btn btn-outline" id="btn-sync-reminders" type="button" onclick="triggerHubSync('maintenance_reminders')">同步保养提醒任务</button>
     <button class="btn btn-outline" id="btn-sync-accident" type="button" onclick="triggerHubSync('accident_repair_orders')">同步事故维修工单</button>
     <button class="btn btn-outline" id="btn-sync-vehicles" type="button" onclick="triggerHubSync('customer_vehicle_relations')">同步客户车辆关系</button>
@@ -86,7 +90,7 @@
   <p class="muted" style="margin-bottom:12px;">每日 08:30 按以下周期同步售后源表并生成区域各指标日报。</p>
   <div class="field">
     <label for="year">年份</label>
-    <input id="year" type="number" value="{{ year }}" min="2020" max="2100" />
+    <input class="ant-input" id="year" type="number" value="{{ year }}" min="2020" max="2100" />
   </div>
   <div class="field">
     <label for="quarter">季度</label>
@@ -104,9 +108,9 @@
     </label>
   </div>
   <div class="actions">
-    <button class="btn btn-primary" id="btn-save" type="button" onclick="saveSettings()">保存配置</button>
-    <button class="btn btn-success" id="btn-run" type="button" onclick="runPipeline(false)">同步并生成日报</button>
-    <button class="btn btn-outline" id="btn-skip" type="button" onclick="runPipeline(true)">使用当前数据生成日报</button>
+    <button class="btn btn-primary" id="btn-save" type="button" onclick="saveSettings()"><svg class="ai" aria-hidden="true"><use href="#i-save"/></svg>保存配置</button>
+    <button class="btn btn-success" id="btn-run" type="button" onclick="runPipeline(false)"><svg class="ai" aria-hidden="true"><use href="#i-play-circle"/></svg>同步并生成日报</button>
+    <button class="btn btn-outline" id="btn-skip" type="button" onclick="runPipeline(true)"><svg class="ai" aria-hidden="true"><use href="#i-reload"/></svg>使用当前数据生成日报</button>
     <a class="btn btn-outline" href="/api/report/latest" download id="latestReportLink" {% if not latest_report %}style="display:none"{% endif %}><svg class="ai" aria-hidden="true"><use href="#i-download"/></svg>下载日报</a>
   </div>
   {% if engine_reportdb %}<p class="muted">当前模式：<b>系统统一计算</b>，日报汇总完成后推送飞书。</p>
@@ -136,9 +140,9 @@
       {% endif %}
       {% endfor %}
     </select>
-    <button class="btn btn-primary" id="btn-browser-launch" type="button" onclick="launchBrowser()">启动登录</button>
+    <button class="btn btn-primary" id="btn-browser-launch" type="button" onclick="launchBrowser()"><svg class="ai" aria-hidden="true"><use href="#i-play-circle"/></svg>启动登录</button>
     {% if browser %}
-    <button class="btn btn-outline" id="btn-browser-disconnect" type="button" onclick="disconnectBrowser()">断开连接</button>
+    <button class="btn btn-outline" id="btn-browser-disconnect" type="button" onclick="disconnectBrowser()"><svg class="ai" aria-hidden="true"><use href="#i-logout"/></svg>断开连接</button>
     {% endif %}
   </div>
   <p class="muted" id="browser-hint">
@@ -154,10 +158,12 @@
     　最近变化：<span id="session-monitor-changed">—</span>
   </p>
   <div class="ds-collapse" data-ds-title="登录事件">
+  <div class="tw">
   <table>
     <thead><tr><th>时间</th><th>状态</th><th>来源</th><th>页面</th><th>备注</th></tr></thead>
     <tbody id="session-monitor-events" data-ds-skeleton><tr><td colspan="5" class="muted">加载中…</td></tr></tbody>
   </table>
+  </div>
   </div>
 </div>
 
@@ -166,15 +172,15 @@
   <p class="muted" style="margin-bottom:12px;">如需更新日报模板，可在此上传新文件（原模板将自动备份）。</p>
   <div id="templateInfo" class="muted" data-ds-skeleton style="margin-bottom:12px;">加载中…</div>
   <div class="actions">
-    <input id="templateFile" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
-    <button class="btn btn-primary" type="button" onclick="uploadTemplate()">上传并设为标准模板</button>
+    <input class="ant-input" id="templateFile" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+    <button class="btn btn-primary" type="button" onclick="uploadTemplate()"><svg class="ai" aria-hidden="true"><use href="#i-upload"/></svg>上传并设为标准模板</button>
     <a class="link" href="/api/template/download" id="downloadTemplate">下载当前标准模板</a>
   </div>
 </div>{% endif %}
 
 <div class="card">
   <h2>运行状态</h2>
-  <div id="status" class="muted" data-ds-skeleton>加载中…</div>
+  <div id="status" class="muted" data-ds-skeleton style="margin-bottom:12px;">加载中…</div>
   <div class="ds-collapse" data-ds-title="最近执行摘要" data-ds-count="1">
     <div class="boardui-scroll log-wrap">
       <pre class="log boardui-scroll-viewport" id="log"></pre>

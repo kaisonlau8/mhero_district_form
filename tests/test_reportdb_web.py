@@ -155,10 +155,13 @@ def test_ui_copy_has_no_internal_jargon(client):
     for rel in ("templates/dashboard.html", "templates/contacts.html", "templates/base.html",
                 "app/static/index.html", "app/static/app.js"):
         txt = (root / rel).read_text(encoding="utf-8")
-        for bad in ("浏览器会话", "内置模板", "${t.path}", "爬虫", "爬取", "▼", "▾"):
+        for bad in ("浏览器会话", "内置模板", "${t.path}", "爬虫", "爬取", "▼", "▾", '#i-down"', '#i-up"', "nav-meta"):
             assert bad not in txt, (rel, bad)
     for p in (root / "reportdb" / "templates").glob("*.html"):
         txt = p.read_text(encoding="utf-8")
         for bad in ("已脱敏：VIN", "已授权完整视图", "客户级字段已脱敏", "（{{ backend_name }}）",
-                    "{{ u.auth_source }}", "▼", "▾"):
+                    "{{ u.auth_source }}", "▼", "▾", '#i-down"', '#i-up"'):
             assert bad not in txt, (p.name, bad)
+    weekly_tpl = (root / "reportdb" / "templates" / "weekly.html").read_text(encoding="utf-8")
+    assert "details.weekly-audit > summary::-webkit-details-marker" in weekly_tpl
+    assert "details.weekly-edit > summary::after" in weekly_tpl
