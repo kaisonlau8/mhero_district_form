@@ -52,24 +52,25 @@ def nrows(w, i=0):
 
 ANY_LOGIN = ["/export/home.xlsx", "/export/quality.xlsx", "/export/tables-view/region-indicators.xlsx", "/export/tables-view/direct-stores.xlsx",
              "/export/tables-view/spare-parts.xlsx", "/export/stores.xlsx", "/export/daily-history.xlsx"]
-ADMIN_ONLY = ["/export/admin/users.xlsx", "/export/admin/exclusion-rules.xlsx", "/export/admin/spare-settings.xlsx"]
+ADMIN_ONLY = ["/export/admin/exclusion-rules.xlsx", "/export/admin/spare-settings.xlsx"]
 REQUESTER = ["/export/exemptions/new.xlsx?indicator=second_service", "/export/exclusions/new.xlsx", "/export/exemptions/mine.xlsx"]
 
 
 def test_all_exports_open_for_allowed_roles(env):
     for u in ANY_LOGIN:
         for who in ("admin", "sup1", "view1"):
-            if who == "view1" and u in ("/export/quality.xlsx", "/export/stores.xlsx"):
+            if who == "view1" and u == "/export/quality.xlsx":
                 assert env[who].get(u).status_code == 403   # 用户只看汇总
                 continue
             wb(env[who].get(u))
     for u in ADMIN_ONLY:
         wb(env["admin"].get(u))
+    assert env["admin"].get("/export/admin/users.xlsx").status_code == 403
     for u in REQUESTER:
         for who in ("admin", "sup1"):
             wb(env[who].get(u))
     wb(env["admin"].get(f"/export/stores/{env['code']}.xlsx"))
-    assert env["view1"].get(f"/export/stores/{env['code']}.xlsx").status_code == 403   # 用户只看汇总
+    assert env["view1"].get(f"/export/stores/{env['code']}.xlsx").status_code == 403   # 用户只看汇总（不含单店明细与申请导出）
 
 
 def test_permissions(env, tmp_path):
@@ -144,14 +145,12 @@ def test_apply_exports_mask_and_mine(env):
 
 
 def test_admin_exports_content(env):
-    w = wb(env["admin"].get("/export/admin/users.xlsx"))
-    assert heads(w)[:3] == ["用户名", "姓名", "角色"]
-    txt = " ".join(str(c.value) for r in w.worksheets[0].iter_rows() for c in r)
-    assert "sup1" in txt and "password" not in txt.lower() and "$" not in txt   # 不含哈希
+    # 本地用户管理导出已停用（返回 403）
+    assert env["admin"].get("/export/admin/users.xlsx").status_code == 403
     assert heads(wb(env["admin"].get("/export/admin/exclusion-rules.xlsx")))[:2] == ["#", "数据集"]
     assert heads(wb(env["admin"].get("/export/admin/spare-settings.xlsx")), 1)[0] == "版本"
     uid = connect(env["path"]).execute("SELECT id FROM users WHERE username='sup1'").fetchone()[0]
-    assert heads(wb(env["admin"].get(f"/export/admin/users/{uid}/stores.xlsx")))[:2] == ["门店", "门店编码"]
+    assert env["admin"].get(f"/export/admin/users/{uid}/stores.xlsx").status_code == 403
 
 
 def test_buttons_on_pages(env):
@@ -161,7 +160,7 @@ def test_buttons_on_pages(env):
                       ("/tables/spare-parts", "/export/tables-view/spare-parts.xlsx"), ("/stores", "/export/stores.xlsx"), (f"/stores/{code}", f"/export/stores/{code}.xlsx"),
                       ("/exemptions/new", "/export/exemptions/new.xlsx"), ("/exclusions/new", "/export/exclusions/new.xlsx"),
                       ("/exemptions/mine", "/export/exemptions/mine.xlsx"), ("/admin/exemptions", "/admin/exemptions.xlsx"),
-                      ("/admin/users", "/export/admin/users.xlsx"), ("/settings/exclusion-rules", "/export/admin/exclusion-rules.xlsx"),
+                      ("/settings/exclusion-rules", "/export/admin/exclusion-rules.xlsx"),
                       ("/reports/daily", "/export/daily-history.xlsx"), ("/settings/spare-parts", "/export/admin/spare-settings.xlsx"),
                       ("/data/task", "/export/data/task.xlsx")]:
         r = a.get(url)

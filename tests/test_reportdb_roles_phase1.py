@@ -50,7 +50,7 @@ GET_MATRIX = {
     "/tables/summary": set(ROLES),
     "/reports/daily": set(ROLES),
     "/data/first-service": set(ROLES) - {"user"},
-    "/stores": set(ROLES) - {"user"},
+    "/stores": set(ROLES),
     "/api/quality": set(ROLES) - {"user"},
     "/exemptions/mine": {"gadmin", "sysadmin", "sup", "localadm"},
     "/admin/exemptions": {"gadmin", "sysadmin", "roadmin", "localadm"},
@@ -58,8 +58,7 @@ GET_MATRIX = {
     "/settings/spare-parts": {"gadmin", "sysadmin", "roadmin", "localadm"},
     "/settings/exclusion-rules": {"gadmin", "sysadmin", "roadmin", "localadm"},
     "/export/admin/exclusion-rules.xlsx": {"gadmin", "sysadmin", "roadmin", "localadm"},
-    "/admin/users": {"gadmin", "localadm"},
-    "/export/admin/users.xlsx": {"gadmin", "localadm"},
+    "/notifications": {"gadmin", "sysadmin", "roadmin", "localadm"},
 }
 
 
@@ -102,11 +101,13 @@ def test_writes_by_role(web):
     assert r.status_code == 303 and "msg=" in r.headers["location"]
     assert sa.post("/admin/users/sync-sso", data={"csrf": csrf(sa)}).status_code == 403
     assert "/admin/users" not in sa.get("/").text
-    # 全局超级管理员：账号管理可进；门店手工分配已停用
+    # 全局超级管理员：本地 /admin/users 已统一 302 迁入黄页权限管理中心，本地写接口返回 403
     ga = web["gadmin"]
+    assert ga.get("/admin/users", follow_redirects=False).status_code == 302
+    assert ga.get("/export/admin/users.xlsx").status_code == 403
     uid = connect(db).execute("SELECT id FROM users WHERE username='sup'").fetchone()[0]
-    r = ga.post(f"/admin/users/{uid}/stores", data={"codes": "X", "csrf": csrf(ga, "/admin/users")}, follow_redirects=False)
-    assert r.status_code == 303 and connect(db).execute("SELECT COUNT(*) FROM user_stores").fetchone()[0] == 0
+    r = ga.post(f"/admin/users/{uid}/stores", data={"codes": "X", "csrf": csrf(ga, "/")}, follow_redirects=False)
+    assert r.status_code == 403 and connect(db).execute("SELECT COUNT(*) FROM user_stores").fetchone()[0] == 0
 
 
 def test_supervisor_scope_from_feishu_only(web):
@@ -120,10 +121,10 @@ def test_supervisor_scope_from_feishu_only(web):
 
 def test_nav_by_role(web):
     nav = lambda who: web[who].get("/").text
-    assert "明细数据" not in nav("user") and ">管理<" not in nav("user")
-    assert "明细数据" in nav("sup") and ">管理<" not in nav("sup")
+    assert "明细数据" not in nav("user") and ">管理<" not in nav("user") and 'href="/notifications"' not in nav("user")
+    assert "明细数据" in nav("sup") and ">管理<" not in nav("sup") and 'href="/notifications"' not in nav("sup")
     assert ">管理<" in nav("roadmin") and "用户管理" not in nav("roadmin") and "只读管理员" in nav("roadmin")
-    assert "用户管理" in nav("gadmin") and "超级管理员" in nav("gadmin")
+    assert "权限管理中心" in nav("gadmin") and "用户管理" not in nav("gadmin") and "超级管理员" in nav("gadmin")
     assert "本系统超级管理员" in nav("sysadmin") and "用户管理" not in nav("sysadmin")
 
 

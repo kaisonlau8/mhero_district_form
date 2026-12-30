@@ -60,7 +60,7 @@
     {% if can_edit %}
     <button type="button" class="btn btn-primary" id="btn-add-national"><svg class="ai" aria-hidden="true"><use href="#i-plus"/></svg>新增全国收件人</button>
     {% endif %}
-    <a class="btn btn-outline" href="/notifications"><svg class="ai" aria-hidden="true"><use href="#i-bell"/></svg>通知管理</a>
+    {% if can_view_config %}<a class="btn btn-outline" href="/notifications"><svg class="ai" aria-hidden="true"><use href="#i-bell"/></svg>通知管理</a>{% endif %}
   </div>
 </header>
 

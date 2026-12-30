@@ -71,7 +71,7 @@ def audit_site(conn, tmp_path):
             "/reports/weekly/demo?tab=months", "/reports/weekly/demo?view=indicators",
             "/reports/weekly/import", "/account/password", "/exemptions/new", "/exemptions/mine",
             "/exclusions/new", "/settings/exclusion-rules", "/settings/spare-parts",
-            f"/settings/spare-parts/preview/{draft}", "/admin/users", f"/admin/users/{supervisor}/stores",
+            f"/settings/spare-parts/preview/{draft}",
             "/admin/exemptions", f"/admin/exemptions/{created['created'][0]}"]
         yield client, routes
 

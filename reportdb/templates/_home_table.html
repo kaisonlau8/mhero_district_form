@@ -1,7 +1,19 @@
-<p class="sheet-hint" id="summary-scroll-hint">左右滑动看全部指标，区域列固定。</p>
+{% if store_unbound %}
+<div class="ant-card">
+  <div class="ant-card-body">
+    <div class="ant-empty">
+      <div class="ant-empty-image"><svg class="ai" aria-hidden="true"><use href="#i-inbox"/></svg></div>
+      <div class="ant-empty-title">当前账号尚未绑定门店</div>
+      <div class="ant-empty-desc">请联系管理员在权限管理中心为您绑定所属门店后再查看本店数据。</div>
+    </div>
+  </div>
+</div>
+{% else %}
+<p class="sheet-hint" id="summary-scroll-hint">左右滑动看全部指标，{{ home.entity_label or '区域' }}列固定。</p>
 <div class="sheet" data-ds-summary role="region" aria-label="区域指标比较" aria-describedby="summary-scroll-hint" tabindex="0"><table class="xl" data-cards="off">
-  <thead><tr><th class="pos">名次</th><th>区域</th>
+  <thead><tr><th class="pos">名次</th><th>{{ home.entity_label or '区域' }}</th>
     {% for c in home.cols %}<th class="sortable {{ 'act' if home.sort==c.key }}"><a href="{{ base_url }}?date={{ date }}&sort={{ c.key }}{% if region %}&region={{ region|urlencode }}{% endif %}" title="按{{ c.title }}名次排序（第1名在前）">{{ c.title }}{% if home.sort==c.key %} <span class="arr"><svg class="ai" aria-hidden="true"><use href="#i-caret-up"/></svg></span>{% endif %}<small>{{ c.sub }}</small></a></th>{% endfor %}</tr></thead>
   <tbody>{% for r in home.rows %}<tr class="{{ 'tot' if r.total }}"><td class="pos">{{ '' if r.total else (r.pos if r.pos is not none else '-') }}</td><td>{{ r.label }}</td>
     {% for c in r.cells %}<td class="{{ c.tone or '' }}"><span class="v">{{ c.v }}</span>{% if c.rank %}<span class="rk">第{{ c.rank }}</span>{% endif %}<span class="s">{{ c.hit if c.hit is not none else '-' }}/{{ c.den if c.den is not none else '-' }}</span></td>{% endfor %}</tr>{% endfor %}</tbody>
 </table></div>
+{% endif %}

@@ -312,7 +312,8 @@
 {% if model.can_edit %}
 <details class="weekly-edit" id="weekly-edit">
   <summary>填写原因</summary>
-  {% for region, body in model.commentary.items() %}
+  {% for region in (model.editable_regions or model.commentary.keys()) %}
+  {% set body = model.commentary.get(region, '') %}
   <form method="post" action="weekly/commentary">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="week" value="{{ model.week_start }}">

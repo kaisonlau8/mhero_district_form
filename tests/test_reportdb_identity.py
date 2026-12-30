@@ -28,22 +28,14 @@ def sup(app_env):
 
 
 def test_admin_preview_is_read_only_and_exitable(sup):
+    # 本地用户管理与预览入口已停用并迁入黄页权限管理中心（POST 返回 403，GET /admin/users 302 跳转）
     admin = TestClient(create_app(sup)); login(admin, "boss", "boss-password-1")
     conn = connect(sup); uid = service.get_user(conn, "sup1")["id"]; conn.close()
-    t = csrf_of(admin)
-    r = admin.post(f"/admin/preview/{uid}/start", data={"csrf": t}, follow_redirects=False)
-    assert r.status_code == 303
-    page = admin.get("/exemptions/new").text
-    assert 'id="preview-banner"' in page and "张三" in page             # sees what the supervisor sees (apply page)
-    assert admin.get("/admin/users").status_code == 403                  # now a supervisor, not an admin
-    for path in ("/exemptions/request", "/exclusions/request"):
-        r = admin.post(path, data={"csrf": t, "indicator": "task", "vin": "X", "reason": "x"})
-        assert r.status_code == 403 and "预览模式只读" in r.text
-    r = admin.post("/admin/preview/exit", data={"csrf": csrf_of(admin, "/")}, follow_redirects=False)
-    assert r.status_code == 303 and admin.get("/admin/users").status_code == 200
-    conn = connect(sup)
-    acts = [x["action"] for x in conn.execute("SELECT action FROM audit_log")]
-    assert "preview.start" in acts and "preview.exit" in acts
+    t = csrf_of(admin, "/")
+    assert admin.post(f"/admin/preview/{uid}/start", data={"csrf": t}, follow_redirects=False).status_code == 403
+    # 退出预览仍安全可用
+    r = admin.post("/admin/preview/exit", data={"csrf": t}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/"
 
 
 def test_non_admin_cannot_preview_or_fake_cookie(sup):
@@ -51,7 +43,7 @@ def test_non_admin_cannot_preview_or_fake_cookie(sup):
     conn = connect(sup); boss = service.get_user(conn, "boss")["id"]; conn.close()
     assert s.post(f"/admin/preview/{boss}/start", data={"csrf": csrf_of(s, "/")}).status_code == 403
     s.cookies.set("reportdb_preview", str(boss))                       # a forged cookie changes nothing for non-admins
-    assert s.get("/admin/users").status_code == 403
+    assert s.get("/admin/exemptions").status_code == 403
     v = TestClient(create_app(sup)); login(v, "viewer1", "viewer-password-1")
     v.cookies.set("reportdb_preview", "1")
     assert 'id="preview-banner"' not in v.get("/").text
@@ -60,8 +52,8 @@ def test_non_admin_cannot_preview_or_fake_cookie(sup):
 def test_preview_cannot_target_admin_or_disabled(sup):
     admin = TestClient(create_app(sup)); login(admin, "boss", "boss-password-1")
     conn = connect(sup); boss = service.get_user(conn, "boss")["id"]; conn.close()
-    r = admin.post(f"/admin/preview/{boss}/start", data={"csrf": csrf_of(admin)}, follow_redirects=False)
-    assert "err=" in r.headers["location"]
+    r = admin.post(f"/admin/preview/{boss}/start", data={"csrf": csrf_of(admin, "/")}, follow_redirects=False)
+    assert r.status_code == 403
 
 
 def test_revoke_file_force_logout(sup, monkeypatch, tmp_path):
@@ -96,15 +88,13 @@ def oidc_app(sup, monkeypatch):
 
 def test_oidc_level_change_syncs_casdoor_and_guards(oidc_app):
     c, f, db = oidc_app
-    t = csrf_of(c)
-    conn = connect(db); uid = service.get_user(conn, "sup1")["id"]; bid = service.get_user(conn, "boss")["id"]; conn.close()
-    # 统一登录下身份 / 停用只在黄页「账号管理」里改；这里只剩解锁
-    for data in ({"role": "admin", "action": "save"}, {"role": "viewer", "action": "save"}, {"action": "toggle"}):
+    t = csrf_of(c, "/")
+    conn = connect(db); uid = service.get_user(conn, "sup1")["id"]; conn.close()
+    # 本地 /admin/users/* 写接口全部停用（返回 403），身份 / 停用统一在黄页「权限管理中心」维护
+    for data in ({"role": "admin", "action": "save"}, {"role": "viewer", "action": "save"}, {"action": "toggle"}, {"action": "unlock"}):
         r = c.post(f"/admin/users/{uid}/update", data={**data, "csrf": t}, follow_redirects=False)
-        assert "err=" in r.headers["location"] and "%E9%BB%84%E9%A1%B5" in r.headers["location"]   # 黄页
+        assert r.status_code == 403
     assert "sup1" in f.roles["mhero-supervisor"] and "sup1" not in f.roles["mhero-admin"] and not f.users["sup1"].get("isForbidden")
-    r = c.post(f"/admin/users/{uid}/update", data={"action": "unlock", "csrf": t}, follow_redirects=False)
-    assert "msg=" in r.headers["location"]
 
 
 def test_oidc_without_bridge_refuses_instead_of_diverging(oidc_app):
@@ -112,8 +102,8 @@ def test_oidc_without_bridge_refuses_instead_of_diverging(oidc_app):
     c.app.state.account_bridge = None
     c.app.state._bridge_cache = None
     conn = connect(db); uid = service.get_user(conn, "sup1")["id"]; conn.close()
-    r = c.post(f"/admin/users/{uid}/update", data={"role": "admin", "action": "save", "csrf": csrf_of(c)}, follow_redirects=False)
-    assert "err=" in r.headers["location"]
+    r = c.post(f"/admin/users/{uid}/update", data={"role": "admin", "action": "save", "csrf": csrf_of(c, "/")}, follow_redirects=False)
+    assert r.status_code == 403
     conn = connect(db); assert service.get_user(conn, "sup1")["role"] == "supervisor"
 
 

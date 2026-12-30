@@ -157,21 +157,148 @@ def supervisor_stores(conn, username: str, supervisor_name: str) -> list:
     return conn.execute(SUPERVISOR_STORES_SQL, (phone, phone, sup, sup)).fetchall()
 
 
+def _norm_region_val(raw: Any) -> str:
+    try:
+        from mhero_auth.policy import normalize_region
+
+        return normalize_region(raw)
+    except Exception:  # noqa: BLE001
+        return re.sub(r"\s+", "", str(raw or "").strip())
+
+
 def scope_for(conn, user) -> dict[str, Any] | None:
-    """None=不受限（管理员 / 只读管理员 / 用户——后两者本来就不能申请）；督导=多维表格「督导」字段匹配到的启用门店。
+    """None=不受限（管理员）；督导=按 mhero_auth 实时 Session 区域（或本地门店表督导匹配）解析所辖启用门店。
     结合「门店关联」把映射到所负责标准门店的历史旧店编码/旧店名/别名一并纳入可申请范围。
     查看不受此限制（督导看全国全部明细），只决定能对哪些行提交申请。"""
     if user.role != "supervisor":
         return None
-    sup_rows = supervisor_stores(conn, user.username, getattr(user, "supervisor_name", "") or "")
-    base_codes = {r["code"].casefold() for r in sup_rows if r["code"]}
-    base_names = {r["name"].casefold() for r in sup_rows if r["name"]}
+
+    explicit_regions = bool(getattr(user, "policy_regions_explicit", False))
+    region_scope_mode = bool(getattr(user, "region_scope_mode", True))
+    sess_regions = tuple(r for r in (getattr(user, "regions", ()) or ()) if str(r).strip())
+    norm_sess_regions = {_norm_region_val(r) for r in sess_regions if _norm_region_val(r)}
+
+    matched_rows: dict[str, dict[str, str]] = {}
+    if region_scope_mode and norm_sess_regions:
+        for r in conn.execute("SELECT code,name,region FROM stores WHERE active=1"):
+            if _norm_region_val(r["region"]) in norm_sess_regions and r["code"]:
+                matched_rows[r["code"].casefold()] = {
+                    "code": r["code"],
+                    "name": r["name"] or "",
+                    "region": r["region"] or "",
+                }
+
+    if not explicit_regions:
+        for r in supervisor_stores(conn, user.username, getattr(user, "supervisor_name", "") or ""):
+            if r["code"]:
+                matched_rows.setdefault(
+                    r["code"].casefold(),
+                    {"code": r["code"], "name": r["name"] or "", "region": r["region"] or ""},
+                )
+
+    base_codes = {v["code"].casefold() for v in matched_rows.values() if v["code"]}
+    base_names = {v["name"].casefold() for v in matched_rows.values() if v["name"]}
+    store_list = sorted({v["name"] for v in matched_rows.values() if v["name"]})
+    region_list = sorted({v["region"] for v in matched_rows.values() if v["region"]})
+    norm_regions = (
+        norm_sess_regions | {_norm_region_val(reg) for reg in region_list if _norm_region_val(reg)}
+        if region_scope_mode
+        else set()
+    )
     exp_codes, exp_names = stores_mod.expand_store_match_keys(conn, store_codes=base_codes)
     return {
         "codes": base_codes | exp_codes,
         "names": base_names | exp_names,
-        "store_count": len(sup_rows),
+        "regions": norm_regions,
+        "region_scope_mode": region_scope_mode,
+        "store_list": store_list,
+        "store_rows": list(matched_rows.values()),
+        "region_list": region_list,
+        "store_count": len(matched_rows),
     }
+
+
+def supervisor_target_out_of_scope(
+    conn,
+    user,
+    scope: dict[str, Any] | None,
+    *,
+    ind_key: str = "",
+    snap: str = "",
+    row_nos: Iterable[int] = (),
+    vins: Iterable[str] = (),
+) -> bool:
+    """检查督导提交的目标行/VIN 是否属于非本所辖区域的门店（越权应返回 HTTP 403）。"""
+    if user.role != "supervisor" or scope is None or not snap:
+        return False
+    allowed_codes = scope.get("codes") or set()
+    allowed_names = scope.get("names") or set()
+    allowed_regions = scope.get("regions") or set()
+    region_mode = bool(scope.get("region_scope_mode", True))
+
+    def _row_allowed(sc: Any, sn: Any, reg: Any) -> bool:
+        sc_s = str(sc or "").strip()
+        sn_s = str(sn or "").strip()
+        reg_s = str(reg or "").strip()
+        if sc_s and sc_s.casefold() in allowed_codes:
+            return True
+        if sn_s and sn_s.casefold() in allowed_names:
+            return True
+        if region_mode and reg_s and _norm_region_val(reg_s) in allowed_regions:
+            return True
+        if region_mode:
+            can_ws = getattr(user, "can_write_store", None)
+            if callable(can_ws) and ((sc_s and can_ws(sc_s)) or (sn_s and can_ws(sn_s))):
+                return True
+            can_wr = getattr(user, "can_write_region", None)
+            if callable(can_wr) and reg_s and can_wr(reg_s):
+                return True
+        return False
+
+    rns = [int(x) for x in row_nos if str(x).strip().isdigit()]
+    vks = [vin_key(v) for v in vins if vin_key(v)]
+
+    if ind_key and ind_key in INDICATORS:
+        ds = BY_KEY[INDICATORS[ind_key].ds_key]
+        sc_expr = ds.store_code_col if ds.store_code_col else "NULL"
+        sn_expr = ds.store_name_col if ds.store_name_col else "NULL"
+        check_rows = []
+        if rns:
+            check_rows.extend(
+                conn.execute(
+                    f"SELECT {sc_expr} AS sc, {sn_expr} AS sn, region FROM {ds.table} WHERE snapshot_date=? AND in_scope=1 AND row_no IN ({','.join('?' * len(rns))})",
+                    (snap, *rns),
+                ).fetchall()
+            )
+        if vks:
+            check_rows.extend(
+                conn.execute(
+                    f"SELECT {sc_expr} AS sc, {sn_expr} AS sn, region FROM {ds.table} WHERE snapshot_date=? AND in_scope=1 AND upper(trim(vin)) IN ({','.join('?' * len(vks))})",
+                    (snap, *vks),
+                ).fetchall()
+            )
+        if check_rows and not any(_row_allowed(r["sc"], r["sn"], r["region"]) for r in check_rows):
+            return True
+        return False
+
+    # 整车剔除（跨 5 个指标表）
+    if vks:
+        found_any = False
+        for ind in INDICATORS.values():
+            ds = BY_KEY[ind.ds_key]
+            sc_expr = ds.store_code_col if ds.store_code_col else "NULL"
+            sn_expr = ds.store_name_col if ds.store_name_col else "NULL"
+            rows = conn.execute(
+                f"SELECT {sc_expr} AS sc, {sn_expr} AS sn, region FROM {ds.table} WHERE snapshot_date=? AND in_scope=1 AND upper(trim(vin)) IN ({','.join('?' * len(vks))})",
+                (snap, *vks),
+            ).fetchall()
+            for r in rows:
+                found_any = True
+                if _row_allowed(r["sc"], r["sn"], r["region"]):
+                    return False
+        if found_any:
+            return True
+    return False
 
 
 def _store_filter_where(conn, ds, store: str) -> tuple[str, list]:

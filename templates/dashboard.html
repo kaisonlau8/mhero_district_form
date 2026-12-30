@@ -31,7 +31,7 @@
       {{ '开启' if notify_feishu else '关闭' }}
     </div>
     <div class="label" id="notify-detail">
-      <a class="link" href="/notifications">日报飞书推送{% if notify_feishu and notify_summary %} · {{ notify_summary.sync_completed_mode_label }}{% endif %}</a>
+      {% if can_view_config %}<a class="link" href="/notifications">日报飞书推送{% if notify_feishu and notify_summary %} · {{ notify_summary.sync_completed_mode_label }}{% endif %}</a>{% else %}日报飞书推送{% if notify_feishu and notify_summary %} · {{ notify_summary.sync_completed_mode_label }}{% endif %}{% endif %}
     </div>
   </div>
   <div class="stat">
@@ -43,11 +43,13 @@
 <div class="card">
   <h2>业务数据目录与同步</h2>
   <div class="actions">
+    {% if can_edit %}
     <button class="btn btn-primary" id="btn-sync-all" type="button" onclick="triggerHubSync('all')"><svg class="ai" aria-hidden="true"><use href="#i-reload"/></svg>同步全部业务数据</button>
     <button class="btn btn-outline" id="btn-sync-owners" type="button" onclick="triggerHubSync('owner_archives')">同步车主与车辆三表</button>
     <button class="btn btn-outline" id="btn-sync-reminders" type="button" onclick="triggerHubSync('maintenance_reminders')">同步保养提醒任务</button>
     <button class="btn btn-outline" id="btn-sync-accident" type="button" onclick="triggerHubSync('accident_repair_orders')">同步事故维修工单</button>
-    {% if can_edit %}<button class="btn btn-outline" id="btn-open-owner-import" type="button" onclick="openOwnerImportModal()"><svg class="ai" aria-hidden="true"><use href="#i-upload"/></svg>导入本地表格</button>{% endif %}
+    <button class="btn btn-outline" id="btn-open-owner-import" type="button" onclick="openOwnerImportModal()"><svg class="ai" aria-hidden="true"><use href="#i-upload"/></svg>导入本地表格</button>
+    {% endif %}
     <a class="btn btn-outline" id="link-stores-archive" href="{{ stores_archive_url }}" target="_blank" rel="noopener" data-ds-link="off">门店档案底表</a>
   </div>
   <div class="tw ant-table-wrap">
@@ -77,15 +79,16 @@
             {% if item.record_count is not none %}{{ item.record_count }} 条{% elif item.size_bytes %}{{ (item.size_bytes / 1024)|round(1) }} KB{% else %}—{% endif %}
           </td>
           <td>
-            {% set _has_act = item.syncable or item.has_xlsx or (item.archive_links and item.archive_links|length > 0) %}
-            {% if item.syncable %}
+            {% set _can_sync = can_edit and item.syncable %}
+            {% set _has_act = _can_sync or item.has_xlsx or (item.archive_links and item.archive_links|length > 0) %}
+            {% if _can_sync %}
             <a class="link" href="javascript:void(0)" onclick="triggerHubSync('{{ item.id }}')">立即同步</a>
             {% endif %}
             {% if item.has_xlsx %}
-            {% if item.syncable %}　{% endif %}<a class="link" href="/api/v1/datasets/{{ item.id }}/xlsx" download>下载表格</a>
+            {% if _can_sync %}　{% endif %}<a class="link" href="/api/v1/datasets/{{ item.id }}/xlsx" download>下载表格</a>
             {% endif %}
             {% for al in item.archive_links or [] %}
-            {% if item.syncable or item.has_xlsx or not loop.first %}　{% endif %}<a class="link" href="{{ al.url }}" target="_blank" rel="noopener" data-ds-link="off">{{ al.label }}</a>
+            {% if _can_sync or item.has_xlsx or not loop.first %}　{% endif %}<a class="link" href="{{ al.url }}" target="_blank" rel="noopener" data-ds-link="off">{{ al.label }}</a>
             {% endfor %}
             {% if not _has_act %}
             <span class="muted">—</span>
@@ -131,11 +134,11 @@
   <h2>区域日报参数与生成</h2>
   <div class="field">
     <label for="year">年份</label>
-    <input class="ant-input" id="year" type="number" value="{{ year }}" min="2020" max="2100" />
+    <input class="ant-input" id="year" type="number" value="{{ year }}" min="2020" max="2100" {% if not can_edit %}disabled{% endif %} />
   </div>
   <div class="field">
     <label for="quarter">季度</label>
-    <select id="quarter" class="ant-select">
+    <select id="quarter" class="ant-select" {% if not can_edit %}disabled{% endif %}>
       {% for q in [1,2,3,4] %}
       <option value="{{ q }}" {% if q == quarter %}selected{% endif %}>Q{{ q }}</option>
       {% endfor %}
@@ -144,15 +147,17 @@
   <div class="field">
     <label>本次推送</label>
     <label class="check">
-      <input id="notifyFeishu" type="checkbox" {% if notify_feishu %}checked{% endif %} {% if not notify_feishu %}disabled{% endif %} />
+      <input id="notifyFeishu" type="checkbox" {% if notify_feishu %}checked{% endif %} {% if not notify_feishu or not can_edit %}disabled{% endif %} />
       <span id="notifyFeishuText">{% if notify_feishu %}本次同步推送飞书（遵循「通知管理」{{ notify_summary.sync_completed_mode_label if notify_summary else '规则' }}，全国收件人 {{ notify_summary.national_count if notify_summary else 0 }} 人；取消勾选仅本次跳过）{% else %}日报推送已在「通知管理」中停用，如需推送请先在通知管理中启用{% endif %}</span>
     </label>
-    <a class="link" href="/notifications">前往通知管理</a>
+    {% if can_view_config %}<a class="link" href="/notifications">前往通知管理</a>{% endif %}
   </div>
   <div class="actions">
+    {% if can_edit %}
     <button class="btn btn-primary" id="btn-save" type="button" onclick="saveSettings()"><svg class="ai" aria-hidden="true"><use href="#i-save"/></svg>保存周期配置</button>
     <button class="btn btn-success" id="btn-run" type="button" onclick="runPipeline(false)"><svg class="ai" aria-hidden="true"><use href="#i-play-circle"/></svg>同步并生成日报</button>
     <button class="btn btn-outline" id="btn-skip" type="button" onclick="runPipeline(true)"><svg class="ai" aria-hidden="true"><use href="#i-reload"/></svg>使用当前数据生成日报</button>
+    {% endif %}
     <a class="btn btn-outline" href="/api/report/latest" download id="latestReportLink" {% if not latest_report %}style="display:none"{% endif %}><svg class="ai" aria-hidden="true"><use href="#i-download"/></svg>下载日报</a>
   </div>
 </div>
@@ -169,6 +174,7 @@
     <p class="muted" style="margin:0;">尚未建立 DMS 登录会话，请选择登录方式并启动登录。</p>
     {% endif %}
   </div>
+  {% if can_edit %}
   <div class="actions">
     <label for="browser-select" style="font-size:14px;">登录方式</label>
     <select id="browser-select" class="ant-select">
@@ -185,6 +191,7 @@
     <button class="btn btn-outline" id="btn-browser-disconnect" type="button" onclick="disconnectBrowser()"><svg class="ai" aria-hidden="true"><use href="#i-logout"/></svg>断开连接</button>
     {% endif %}
   </div>
+  {% endif %}
   <p class="muted" id="browser-hint">
     {% if keepalive_info.need_login %}DMS 会话已失效，请在登录窗口重新完成登录。{% elif browser_ok %}登录会话在线，可正常执行数据同步。{% else %}点击「启动登录」后完成 DMS 登录。{% endif %}
   </p>
@@ -211,8 +218,10 @@
   <h2>标准模板</h2>
   <div id="templateInfo" class="muted" data-ds-skeleton style="margin-bottom:12px;">加载中…</div>
   <div class="actions">
+    {% if can_edit %}
     <input class="ant-input" id="templateFile" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
     <button class="btn btn-primary" type="button" onclick="uploadTemplate()"><svg class="ai" aria-hidden="true"><use href="#i-upload"/></svg>上传并设为标准模板</button>
+    {% endif %}
     <a class="link" href="/api/template/download" id="downloadTemplate">下载当前标准模板</a>
   </div>
 </div>{% endif %}
@@ -229,6 +238,8 @@
 </div>
 
 <script>
+const canEditConsole = {{ 'true' if can_edit else 'false' }};
+const canViewConfigConsole = {{ 'true' if can_view_config else 'false' }};
 let keepaliveNextRefreshEpoch = {{ keepalive_info.next_refresh_at_epoch or 0 }};
 let keepaliveRunning = {{ 'true' if keepalive_info.running else 'false' }};
 let keepaliveNeedLogin = {{ 'true' if keepalive_info.need_login else 'false' }};
@@ -320,7 +331,7 @@ function renderCatalog(items) {
       ? (item.record_count + ' 条')
       : (item.size_bytes ? formatBytes(item.size_bytes) : '—');
     const actions = [];
-    if (item.syncable) {
+    if (canEditConsole && item.syncable) {
       actions.push(`<a class="link" href="javascript:void(0)" onclick="triggerHubSync('${escapeHtml(item.id)}')">立即同步</a>`);
     }
     if (item.has_xlsx) {
@@ -453,13 +464,17 @@ async function refresh() {
   const notifyDetail = document.getElementById('notify-detail');
   if (notifyDetail) {
     const modeSuffix = notifyOn && ns.sync_completed_mode_label ? (' · ' + ns.sync_completed_mode_label) : '';
+    {% if can_view_config %}
     notifyDetail.innerHTML = `<a class="link" href="/notifications">日报飞书推送${escapeHtml(modeSuffix)}</a>`;
+    {% else %}
+    notifyDetail.textContent = `日报飞书推送${modeSuffix}`;
+    {% endif %}
   }
 
   const chk = document.getElementById('notifyFeishu');
   const chkText = document.getElementById('notifyFeishuText');
   if (chk) {
-    chk.disabled = !notifyOn;
+    chk.disabled = !notifyOn || !canEditConsole;
     if (!notifyOn) {
       chk.checked = false;
       notifyUserToggled = false;

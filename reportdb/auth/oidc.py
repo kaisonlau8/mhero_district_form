@@ -139,16 +139,41 @@ class OidcBackend(AuthBackend):
         is_admin = username in _csv("REPORTDB_OIDC_ADMIN_USERS") or bool(groups & _csv("REPORTDB_OIDC_ADMIN_GROUPS"))
         is_ro = bool(groups & (_csv("REPORTDB_OIDC_READONLY_ADMIN_GROUPS") or {"mhero-readonly-admin"}))
         is_sup = username in _csv("REPORTDB_OIDC_SUPERVISOR_USERS") or bool(groups & _csv("REPORTDB_OIDC_SUPERVISOR_GROUPS"))
-        role = "admin" if is_admin else ("readonly_admin" if is_ro else ("supervisor" if is_sup else "viewer"))  # 统一身份（admin 优先）
-        if not is_admin:        # 黄页「账号管理」里给本系统单独设的角色（覆盖统一身份；全局超级管理员不可被覆盖）
+        is_store = bool(groups & (_csv("REPORTDB_OIDC_STORE_GROUPS") or {"mhero-store"}))
+        global_role = "admin" if is_admin else ("readonly_admin" if is_ro else ("supervisor" if is_sup else ("store" if is_store else "user")))
+        role = global_role if global_role != "user" else "viewer"
+        if not is_admin:        # 黄页「权限管理中心」里给本系统单独设的角色（覆盖统一身份；全局超级管理员不可被覆盖）
             ov = _override(username)
             if ov:
                 role = {"user": "viewer"}.get(ov, ov)
-        full = role in ("admin", "readonly_admin", "supervisor") or bool(groups & _csv("REPORTDB_OIDC_FULL_DETAIL_GROUPS"))
-        if os.getenv("REPORTDB_OIDC_REQUIRE_ROLE", "0").strip().lower() in ("1", "true", "yes", "on") and role == "viewer":
-            # 统一登录只有 督导(supervisor) / 管理员(admin) 两种角色；没有被授予任何一个的账号不建本地用户、不发会话
+        full = role in ("admin", "readonly_admin", "supervisor", "store") or bool(groups & _csv("REPORTDB_OIDC_FULL_DETAIL_GROUPS"))
+        if os.getenv("REPORTDB_OIDC_REQUIRE_ROLE", "0").strip().lower() in ("1", "true", "yes", "on") and role in ("viewer", "user"):
             raise AuthError("你的账号没有访问本系统的权限，请联系管理员。", 403, str(info.get("displayName") or info.get("name") or username))
-        if os.getenv("MHERO_AUTH_REQUIRE_APP", os.getenv("REPORTDB_OIDC_REQUIRE_APP", "0")).strip().lower() in ("1", "true", "yes", "on"):
+        # 优先使用共享策略模板（permissions-policy.json），否则回退历史 mhero-app-report 检查
+        policy_allowed: bool | None = None
+        try:
+            from mhero_auth import policy as _mh_policy
+
+            p_file = _mh_policy.policy_path(overrides_file=os.getenv("MHERO_AUTH_ROLE_OVERRIDES_FILE", ""))
+            if _mh_policy.policy_file_exists(p_file):
+                token_apps = tuple(
+                    g[len("mhero-app-"):] for g in groups if g.startswith("mhero-app-")
+                )
+                eff_apps = _mh_policy.resolve_effective_apps(
+                    username,
+                    global_role,
+                    global_admin=is_admin,
+                    global_readonly_admin=is_ro,
+                    token_apps=token_apps,
+                    path=p_file,
+                )
+                policy_allowed = ("report" in eff_apps) or is_admin or is_ro
+        except Exception:  # noqa: BLE001
+            policy_allowed = None
+
+        if policy_allowed is False:
+            raise AuthError("你的账号没有开通「区域报表」的访问权限，请联系管理员。", 403, str(info.get("displayName") or info.get("name") or username))
+        if policy_allowed is None and os.getenv("MHERO_AUTH_REQUIRE_APP", os.getenv("REPORTDB_OIDC_REQUIRE_APP", "0")).strip().lower() in ("1", "true", "yes", "on"):
             # 统一账号管理：只有被授予 mhero-app-report（或全局管理员 mhero-admin）的账号才能进入本系统
             if "mhero-app-report" not in groups and "mhero-admin" not in groups and not is_admin and not is_ro:
                 raise AuthError("你的账号没有开通「区域报表」的访问权限，请联系管理员。", 403, str(info.get("displayName") or info.get("name") or username))

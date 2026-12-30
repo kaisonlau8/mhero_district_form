@@ -76,6 +76,83 @@ def build_daily_report(conn, snap: str, *, include_detail: bool = False, full_de
     return buf.getvalue()
 
 
+def build_store_daily_report(
+    conn,
+    snap: str,
+    store_codes: set[str],
+    store_names: set[str],
+    *,
+    include_detail: bool = False,
+    full_detail: bool = True,
+) -> bytes:
+    """门店角色专属日报导出：严格仅包含已绑定门店的汇总指标与（可选）本店明细，不含全国或其他门店。"""
+    from . import exemptions as ex_mod
+    from . import store_indicators as si_mod
+    from .export import multi_rows_to_xlsx
+
+    codes_l = {str(c).strip().casefold() for c in (store_codes or set()) if str(c).strip()}
+    names_l = {str(n).strip().casefold() for n in (store_names or set()) if str(n).strip()}
+    sheets: list[tuple[str, list[str], list[list[Any]]]] = []
+
+    summary_heads = ["门店", "门店编码", "区域"]
+    for k in si_mod.ORDER:
+        t = ex_mod.INDICATORS[k].title
+        summary_heads += [f"{t}完成率", f"{t}·{si_mod.HEADS[k][1]}", f"{t}·{si_mod.HEADS[k][0]}"]
+    summary_heads += ["常备件备库率", "备库达标"]
+
+    summary_rows: list[list[Any]] = []
+    if codes_l or names_l:
+        data = si_mod.compute(conn, snap)
+        for st in data["stores"]:
+            sc = str(st.get("code") or "").strip().casefold()
+            sn = str(st.get("name") or "").strip().casefold()
+            if (sc and sc in codes_l) or (sn and sn in names_l):
+                line: list[Any] = [st["name"], st["code"], st.get("region") or ""]
+                for k in si_mod.ORDER:
+                    c = st["ind"][k]
+                    line += [c["rate"], c["num"], c["den"]]
+                sp = st["spare"]
+                line += [sp["rate"], "是" if sp["ok"] else ("否" if sp["rate"] is not None else "")]
+                summary_rows.append(line)
+    sheets.append(("本店指标汇总", summary_heads, summary_rows))
+
+    if include_detail:
+        for ds in DATASETS:
+            cols = [c for c, _ in ds.columns]
+            heads = [lab for _, lab in ds.columns]
+            if ds.key == "stock":
+                cols.append("store_code")
+                heads.append("门店编码")
+            detail_rows: list[list[Any]] = []
+            if codes_l or names_l:
+                where_parts = ["snapshot_date=?"]
+                args: list[Any] = [snap]
+                if ds.has_region:
+                    where_parts.append("in_scope=1")
+                match_parts: list[str] = []
+                if ds.store_code_col and codes_l:
+                    match_parts.append(
+                        f"lower(trim(COALESCE({ds.store_code_col},''))) IN ({','.join('?' * len(codes_l))})"
+                    )
+                    args.extend(sorted(codes_l))
+                if ds.store_name_col and names_l:
+                    match_parts.append(
+                        f"lower(trim(COALESCE({ds.store_name_col},''))) IN ({','.join('?' * len(names_l))})"
+                    )
+                    args.extend(sorted(names_l))
+                if match_parts:
+                    where_parts.append("(" + " OR ".join(match_parts) + ")")
+                    for r in conn.execute(
+                        f"SELECT {','.join(cols)} FROM {ds.table} WHERE {' AND '.join(where_parts)} ORDER BY row_no",
+                        args,
+                    ):
+                        d = mask_row(ds, dict(r), full_detail)
+                        detail_rows.append([d[c] for c in cols])
+            sheets.append((ds.template_sheet, heads, detail_rows))
+
+    return multi_rows_to_xlsx(sheets)
+
+
 def write_daily_report(conn, snap: str, output_dir: Path, **kw) -> Path:
     from datetime import datetime as _dt
 

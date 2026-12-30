@@ -28,7 +28,7 @@
       -webkit-overflow-scrolling: touch;
     }
     table.xl { width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--ant-font-size-table); }
-    table.xl th, table.xl td { padding: 8px 14px; text-align: right; border-bottom: 1px solid var(--color-border-table); white-space: nowrap; }
+    table.xl th, table.xl td { padding: 9px 14px; text-align: right; border-bottom: 1px solid var(--color-border-table); white-space: nowrap; }
     table.xl thead th { position:sticky; top: 0; z-index: 3; background: var(--ant-table-header-bg); color: var(--color-text-secondary); border-bottom: 1px solid var(--color-border-table); cursor: default; vertical-align: bottom; }
     table.xl thead th small { display: block; font-weight: 400; font-size: var(--ant-font-size-sm); color: var(--ant-color-text-secondary); }
     table.xl th:nth-child(2), table.xl td:nth-child(2) { position:sticky; left: 48px; z-index: 2; text-align: left; background: var(--ant-color-bg-container); font-weight: 600; min-width: 84px; border-right: 1px solid var(--ant-color-split); }
@@ -48,14 +48,14 @@
     table.xl th.sortable a:hover { color: var(--ant-primary); text-decoration: none; }
     table.xl th.sortable a small { flex: none; }
     table.xl th.act { background: var(--ant-primary-bg); color: var(--ant-primary-active); }
-    table.xl td.pos, table.xl th.pos { text-align: center; width: 48px; color: var(--ant-color-text-secondary); font-weight: 600; padding-left: 8px; padding-right: 8px; }
+    table.xl td.pos, table.xl th.pos { text-align: center; width: 48px; color: var(--ant-color-text-secondary); font-weight: 600; padding-left: 10px; padding-right: 10px; }
     /* 门店详情的紧凑变体：短表，取消粘性列，数值右对齐 */
     #dt th:nth-child(2), #dt td:nth-child(2), #dt th:first-child, #dt td:first-child { position: static; }
     #dt th:nth-child(2), #dt td:nth-child(2) { text-align: right; font-weight: 400; min-width: 0; border-right: 0; background: inherit; }
     #dt td:first-child { text-align: left; }
     /* 图例（折叠面板内的口径说明） */
     .legend { margin: var(--ant-space-2) 0 0; font-size: var(--ant-font-size-sm); color: var(--ant-color-text-secondary); }
-    .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; vertical-align: -1px; margin: 0 3px 0 8px; }
+    .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; vertical-align: -1px; margin: 0 4px 0 10px; }
     /* 筛选卡合并后的行内标题（修正结果 / 剔除申请页的「筛选车辆」） */
     .filter-title { font-size: var(--ant-font-size-table); font-weight: 600; color: var(--ant-color-text); white-space: nowrap; }
     .sheet-hint { display: none; }
@@ -120,10 +120,45 @@
     }
     @media print {
       .sheet { max-height: none; overflow: visible; box-shadow: none; border: 0; }
-      table.xl th, table.xl td { padding: 4px 8px; }
+      table.xl th, table.xl td { padding: 4px 10px; }
       table.xl th:first-child, table.xl td:first-child,
       table.xl th:nth-child(2), table.xl td:nth-child(2) { position: static; }
       table.xl thead th { position: static; }
+    }
+    /* ---- ④b 顶栏用户角色与作用域胶囊（与全站 #mhero-userbar 视觉统一） ---- */
+    .ub-role {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 22px;
+      padding: 0 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      line-height: 1;
+      background: var(--color-badge-neutral-background, #ebebeb);
+      color: var(--color-text-primary, #0a0a0a);
+      flex: none;
+    }
+    .ub-role.is-admin {
+      background: var(--color-notification-information-background, #dbeafe);
+      color: var(--color-button-ghost-foreground, #1447e6);
+    }
+    .ub-scope {
+      display: inline-flex;
+      align-items: center;
+      height: 22px;
+      padding: 0 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      line-height: 1;
+      background: var(--color-background-secondary-default, #f7f7f7);
+      border: 1px solid var(--color-border-button-default, #ebebeb);
+      color: var(--color-text-secondary, #595959);
+      max-width: 124px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: none;
     }
     /* ---- ④ 车辆/车主专属档案直链 ---- */
     .entity-link {
@@ -231,26 +266,26 @@
       <div class="mi {{ 'on' if P.startswith('/tables') or P.startswith('/reports') or P.startswith('/stores') }}"><button type="button" aria-haspopup="true" aria-expanded="false"><svg class="ai dd-caret" aria-hidden="true"><use href="#i-caret-down"/></svg>报表</button>
         <div class="dd ant-dropdown" role="menu">
           {% for slug, t in table_titles.items() %}{{ item('/tables/' ~ slug, t[0]) }}{% endfor %}
-          {% if not summary_only %}<a href="/stores{% if date %}?date={{ date }}{% endif %}" class="{{ 'cur' if P.startswith('/stores') }}">门店指标</a>{% endif %}
+          <a href="/stores{% if date %}?date={{ date }}{% endif %}" class="{{ 'cur' if P.startswith('/stores') }}">门店指标</a>
           <hr>{{ item('/reports/daily', '日报下载') }}
           <a href="/reports/weekly" class="{{ 'cur' if P.startswith('/reports/weekly') }}">猛士周报</a></div></div>
       {% if not summary_only %}<div class="mi {{ 'on' if P.startswith('/data') }}"><button type="button" aria-haspopup="true" aria-expanded="false"><svg class="ai dd-caret" aria-hidden="true"><use href="#i-caret-down"/></svg>明细数据</button>
         <div class="dd ant-dropdown" role="menu">{% for d in datasets %}{{ item('/data/' ~ d.key, d.title.split('（')[0]) }}{% endfor %}</div></div>{% endif %}
       {% if can_request_nav %}<div class="mi {{ 'on' if P.startswith('/exemptions') or P.startswith('/exclusions') }}"><button type="button" aria-haspopup="true" aria-expanded="false"><svg class="ai dd-caret" aria-hidden="true"><use href="#i-caret-down"/></svg>督导申请</button>
-        <div class="dd ant-dropdown" role="menu"><a href="/exemptions/new" class="{{ 'cur' if P=='/exemptions/new' }}">申请修正结果</a><a href="/exclusions/new" class="{{ 'cur' if P=='/exclusions/new' }}">申请剔除</a><a href="/exemptions/mine" class="{{ 'cur' if P=='/exemptions/mine' }}">我的申请</a></div></div>{% endif %}
+        <div class="dd ant-dropdown" role="menu"><a href="/exemptions/new" class="{{ 'cur' if P=='/exemptions/new' }}">申请修正结果</a><a href="/exclusions/new" class="{{ 'cur' if P=='/exclusions/new' }}">申请剔除</a><a href="/exemptions/mine" class="{{ 'cur' if P=='/exemptions/mine' }}">我的申请</a></div></div>{% elif is_store %}<div class="mi {{ 'on' if P.startswith('/exemptions') }}"><a href="/exemptions/mine">本店申请</a></div>{% endif %}
       {% if can_view_admin %}<div class="mi {{ 'on' if P.startswith('/admin') or P.startswith('/settings') }}"><button type="button" aria-haspopup="true" aria-expanded="false"><svg class="ai dd-caret" aria-hidden="true"><use href="#i-caret-down"/></svg>管理{% if pending_exemptions %}<span class="badge-n">{{ pending_exemptions }}</span>{% endif %}</button>
         <div class="dd ant-dropdown" role="menu">
           <a href="/admin/exemptions" class="{{ 'cur' if P.startswith('/admin/exemptions') }}">修正结果 / 剔除审批{% if pending_exemptions %}<span class="badge-n">{{ pending_exemptions }}</span>{% endif %}</a>
-          {% if is_global_admin %}<a href="/admin/users" class="{{ 'cur' if P.startswith('/admin/users') }}">用户管理</a><a href="https://oa-m-hero.41box.com/admin/accounts" id="hub-accounts-link">账号管理（新增账号 / 开通系统 / 角色）</a>{% endif %}<hr>
+          {% if is_global_admin %}<a href="{{ hub_accounts_url }}" id="hub-accounts-link">权限管理中心</a>{% endif %}<hr>
           <a href="/settings/spare-parts" class="{{ 'cur' if P.startswith('/settings/spare') }}">备件名单设置</a>
           <a href="/settings/exclusion-rules" class="{{ 'cur' if P.startswith('/settings/excl') }}">剔除规则</a></div></div>{% endif %}
-      <div class="mi {{ 'on' if P.startswith('/notifications') }}"><a href="/notifications">通知管理</a></div>
+      {% if can_view_config %}<div class="mi {{ 'on' if P.startswith('/notifications') }}"><a href="/notifications">通知管理</a></div>{% endif %}
       <span class="sp"></span>
-      {% if user %}<div class="mi right {{ 'on' if P.startswith('/account') }}"><button type="button" aria-haspopup="true" aria-expanded="false"><svg class="ai" aria-hidden="true"><use href="#i-user"/></svg>{{ person_name(user.display_name, user.username) }}<svg class="ai dd-caret" aria-hidden="true"><use href="#i-caret-down"/></svg></button>
-        <div class="dd ant-dropdown" role="menu"><div class="who">{{ {'admin':('超级管理员' if is_global_admin else '本系统超级管理员'),'readonly_admin':'只读管理员','supervisor':'督导'}.get(user.role,'用户') }}{% if user.auth_source and user.auth_source != 'local' %} · 单点登录{% endif %}</div>
+      {% if user %}<div class="mi right {{ 'on' if P.startswith('/account') }}" id="mhero-userbar"><button type="button" aria-haspopup="true" aria-expanded="false"><svg class="ai" aria-hidden="true"><use href="#i-user"/></svg><span>{{ person_name(user.display_name, user.username) }}</span><span class="ub-role{{ ' is-admin' if is_global_admin }}">{{ role_label }}</span>{% if scope_badge_short %}<span class="ub-scope" title="{{ scope_badge_title }}">{{ scope_badge_short }}</span>{% endif %}<svg class="ai dd-caret" aria-hidden="true"><use href="#i-caret-down"/></svg></button>
+        <div class="dd ant-dropdown" role="menu"><div class="who">{{ role_label }}{% if scope_badge_title %} · {{ scope_badge_title }}{% endif %}{% if user.auth_source and user.auth_source != 'local' %} · 单点登录{% endif %}</div>
           {% if can_change_password %}<a href="/account/password" class="{{ 'cur' if P.startswith('/account') }}">修改密码</a><hr>{% endif %}
           {% if account_url %}<a id="sso-account-link" href="{{ account_url }}" target="_blank" rel="noopener">账号设置</a>{% endif %}
-          {% if is_global_admin %}<a id="user-menu-accounts" href="https://oa-m-hero.41box.com/admin/accounts">账号管理（超级管理员）</a><a href="/admin/users" class="{{ 'cur' if P.startswith('/admin/users') }}">用户管理</a>{% endif %}<hr>
+          {% if is_global_admin %}<a id="user-menu-accounts" href="{{ hub_accounts_url }}">权限管理中心</a>{% endif %}<hr>
           <form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="lnk" type="submit"><svg class="ai" aria-hidden="true"><use href="#i-logout"/></svg>退出登录</button></form></div></div>{% endif %}
     </nav></div></header>
   <button type="button" class="nav-backdrop" id="nav-backdrop" tabindex="-1" aria-hidden="true" aria-label="关闭菜单"></button>
@@ -304,16 +339,16 @@
   {% if user and user.preview_admin %}<div id="preview-banner">
     <span><svg class="ai" aria-hidden="true"><use href="#i-eye"/></svg>只读预览：你（{{ person_name(user.preview_admin) }}）正在以督导「{{ person_name(user.display_name, user.username) }}」的身份查看，所有提交已禁用。</span>
     <form method="post" action="/admin/preview/exit"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn btn-sm" id="preview-exit">退出预览</button></form></div>{% endif %}
-  {% set parent_url = '/admin/users' if P.startswith('/admin/users/') else '/admin/exemptions' if P.startswith('/admin/exemptions/') else '/settings/spare-parts' if P.startswith('/settings/spare-parts/') else '/stores' if P.startswith('/stores/') else '/' %}
-  {% set parent_label = '用户管理' if P.startswith('/admin/users/') else '审批列表' if P.startswith('/admin/exemptions/') else '备件名单设置' if P.startswith('/settings/spare-parts/') else '门店指标' if P.startswith('/stores/') else '首页' %}
-  <div class="container"{% if P not in ['/', '/login'] %} data-ds-back="{{ parent_url }}{% if date %}?date={{ date }}{% endif %}" data-ds-back-label="{{ parent_label }}"{% endif %}>
+  {% set parent_url = '/admin/exemptions' if P.startswith('/admin/exemptions/') else '/settings/spare-parts' if P.startswith('/settings/spare-parts/') else '/stores' if P.startswith('/stores/') else '/' %}
+  {% set parent_label = '审批列表' if P.startswith('/admin/exemptions/') else '备件名单设置' if P.startswith('/settings/spare-parts/') else '门店指标' if P.startswith('/stores/') else '首页' %}
+  <div class="{% block container_class %}container{% endblock %}"{% if P not in ['/', '/login'] %} data-ds-back="{{ parent_url }}{% if date %}?date={{ date }}{% endif %}" data-ds-back-label="{{ parent_label }}"{% endif %}>
     {% if user and user.role == 'readonly_admin' and (P.startswith('/admin') or P.startswith('/settings')) %}<div class="ant-alert ant-alert-info" id="readonly-banner"><span class="ant-alert-icon"><svg class="ai" aria-hidden="true"><use href="#i-info-circle"/></svg></span><div class="ant-alert-content">你是只读管理员：可以查看全部管理页和导出，不能审批、修改设置或管理账号。</div></div>{% endif %}
     {% block body %}{% endblock %}
     <footer class="ant-page-footer">
       <div>
         {% if date %}快照 {{ date }}{% endif %}{% if snap.ingested_at %} · 数据更新 {{ snap.ingested_at }}{% endif %}{% if stores_synced_at %} · 门店同步 {{ stores_synced_at }}{% endif %}{% if mode!='store' %} · 诊断模式{% endif %}
       </div>
-      <div style="text-align:center;margin-top:8px">猛士科技 · 交付服务部 · 服务运营 · 刘明轩开发</div>
+      <div style="text-align:center;margin-top:12px">猛士科技 · 交付服务部 · 服务运营 · 刘明轩开发</div>
     </footer>
   </div>
 <script>

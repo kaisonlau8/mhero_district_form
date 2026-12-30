@@ -220,32 +220,33 @@ def test_reportdb_pages_apis_exports_and_daily_report_privacy_policy(tmp_path):
     assert not PLAIN_MOBILE_RE.search(exp_txt)
     assert not PLAIN_ID_RE.search(exp_txt)
 
-    # 3) 管理员视角：门店页、豁免审批列表/详情、所有 Excel 导出（含账号列表、日报、申请导出）均 0 明文手机/身份证，且保留完整 VIN
+    # 3) 管理员视角：门店页、豁免审批列表/详情、所有 Excel 导出（含日报、申请导出）均 0 明文手机/身份证，且保留完整 VIN
     adm = TestClient(app)
     _login_report(adm, "13800008881", "Admin123456!")
 
-    for page_url in ("/stores/S001", "/admin/exemptions?status=", "/admin/exemptions/1", "/admin/users"):
+    for page_url in ("/stores/S001", "/admin/exemptions?status=", "/admin/exemptions/1"):
         resp = adm.get(page_url)
         assert resp.status_code == 200, page_url
         assert not PLAIN_MOBILE_RE.search(resp.text), f"页面泄露明文手机号: {page_url}"
         assert not PLAIN_ID_RE.search(resp.text), f"页面泄露明文身份证号: {page_url}"
-        if page_url != "/admin/users":
-            assert vin in resp.text, page_url
+        assert vin in resp.text, page_url
+
+    # 本地 /admin/users 已停用并统一 302 跳转黄页权限管理中心，/export/admin/users.xlsx 返回 403
+    assert adm.get("/admin/users", follow_redirects=False).status_code == 302
+    assert adm.get("/export/admin/users.xlsx").status_code == 403
 
     for xlsx_url in (
         "/export/daily-report.xlsx?detail=1",
         "/export/stores/S001.xlsx",
         "/admin/exemptions.xlsx?status=",
         "/export/admin/exemptions/1.xlsx",
-        "/export/admin/users.xlsx",
     ):
         resp = adm.get(xlsx_url)
         assert resp.status_code == 200, xlsx_url
         x_txt = _xlsx_text(resp.content)
         assert not PLAIN_MOBILE_RE.search(x_txt), f"Excel 泄露明文手机号: {xlsx_url}"
         assert not PLAIN_ID_RE.search(x_txt), f"Excel 泄露明文身份证号: {xlsx_url}"
-        if xlsx_url != "/export/admin/users.xlsx":
-            assert vin in x_txt, xlsx_url
+        assert vin in x_txt, xlsx_url
 
 
 def test_dms_console_redact_api_and_xlsx_privacy(tmp_path, monkeypatch):

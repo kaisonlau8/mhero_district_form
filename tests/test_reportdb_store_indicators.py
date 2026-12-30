@@ -104,7 +104,12 @@ def test_pages(client, tmp_path):
     c0 = connect(tmp_path / "t.sqlite3")
     code = next(s["code"] for s in si.compute(c0, SNAP1)["stores"] if s["name"] == D1)
     c0.close()
-    assert client["view1"].get("/stores").status_code == 403 and client["view1"].get(f"/stores/{code}").status_code == 403   # 用户只看汇总
+    # 普通用户（user）可看门店汇总列表与单店汇总页，但隐藏单车明细下钻与本店申请，且禁访问 /data/*
+    assert client["view1"].get("/stores").status_code == 200
+    v_sd = client["view1"].get(f"/stores/{code}")
+    assert v_sd.status_code == 200 and "首保实施率" in v_sd.text
+    assert "查看车辆明细" not in v_sd.text and "本店的修正 / 剔除申请" not in v_sd.text
+    assert client["view1"].get("/data/first-service").status_code == 403
     for who in ("admin", "sup1"):
         c = client[who]
         h = c.get("/stores").text

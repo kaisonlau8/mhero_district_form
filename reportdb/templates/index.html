@@ -6,12 +6,14 @@
     <div class="ant-page-header-meta"><span class="ant-tag ant-tag-processing"><svg class="ai" aria-hidden="true"><use href="#i-clock-circle"/></svg>快照日期 {{ date }}</span>{% if region %}<span class="ant-tag">区域：{{ region }}</span>{% endif %}{% if exempt_total %}<span class="ant-tag">含已修正 {{ exempt_total }} 行</span>{% endif %}</div>
   </div>
   <form class="ant-page-header-actions" method="get">
-    <select class="ant-select" name="region" onchange="this.form.submit()" aria-label="区域"><option value="">全部区域</option>{% for r in regions %}<option {% if r==region %}selected{% endif %}>{{ r }}</option>{% endfor %}</select>
+    {% if not is_store %}<select class="ant-select" name="region" onchange="this.form.submit()" aria-label="区域"><option value="">全部区域</option>{% for r in regions %}<option {% if r==region %}selected{% endif %}>{{ r }}</option>{% endfor %}</select>{% endif %}
     <select class="ant-select" name="date" onchange="this.form.submit()" aria-label="快照日期">{% for s in snaps %}<option value="{{ s.snapshot_date }}" {% if s.snapshot_date==date %}selected{% endif %}>{{ s.snapshot_date }}</option>{% endfor %}</select>
     <noscript><button class="ant-btn" type="submit">切换</button></noscript>
+    {% if not store_unbound %}
     <a class="ant-btn ant-btn-primary" href="/export/daily-report.xlsx?date={{ date }}"><svg class="ai" aria-hidden="true"><use href="#i-download"/></svg>下载日报 xlsx</a>
     <a class="ant-btn" href="/export/home.xlsx?date={{ date }}{% if region %}&region={{ region|urlencode }}{% endif %}&sort={{ home.sort }}" title="导出当前首页总表（含当前区域与排序）为 Excel"><svg class="ai" aria-hidden="true"><use href="#i-export"/></svg>导出 Excel</a>
     <a class="ant-btn" href="javascript:window.print()"><svg class="ai" aria-hidden="true"><use href="#i-printer"/></svg>打印</a>
+    {% endif %}
   </form>
 </header>
 
@@ -26,6 +28,7 @@
       <a class="ant-chip" href="/tables/region-indicators?date={{ date }}{% if region %}&region={{ region|urlencode }}{% endif %}" title="{{ table_titles['region-indicators'][1] }}"><svg class="ai" aria-hidden="true"><use href="#i-table"/></svg>{{ table_titles['region-indicators'][0] }}</a>
       <a class="ant-chip" href="/tables/direct-stores?date={{ date }}{% if region %}&region={{ region|urlencode }}{% endif %}" title="{{ table_titles['direct-stores'][1] }}"><svg class="ai" aria-hidden="true"><use href="#i-shop"/></svg>{{ table_titles['direct-stores'][0] }}</a>
       <a class="ant-chip" href="/tables/spare-parts?date={{ date }}{% if region %}&region={{ region|urlencode }}{% endif %}" title="{{ table_titles['spare-parts'][1] }}"><svg class="ai" aria-hidden="true"><use href="#i-appstore"/></svg>{{ table_titles['spare-parts'][0] }}</a>
+      <a class="ant-chip" href="/stores?date={{ date }}{% if region %}&region={{ region|urlencode }}{% endif %}"><svg class="ai" aria-hidden="true"><use href="#i-shop"/></svg>门店指标</a>
       <a class="ant-chip" href="/reports/daily?date={{ date }}"><svg class="ai" aria-hidden="true"><use href="#i-file-text"/></svg>日报导出历史</a>
       <a class="ant-chip" href="/reports/weekly"><svg class="ai" aria-hidden="true"><use href="#i-file-text"/></svg>猛士周报</a>
       <a class="ant-chip" href="/export/tables/all.xlsx?date={{ date }}"><svg class="ai" aria-hidden="true"><use href="#i-cloud-download"/></svg>导出全部汇总表</a>
@@ -41,13 +44,13 @@
       <a class="ant-chip" href="/admin/exemptions"><svg class="ai" aria-hidden="true"><use href="#i-audit"/></svg>修正结果 / 剔除审批{% if pending_exemptions %}（待审 {{ pending_exemptions }}）{% endif %}</a>
       <a class="ant-chip" href="/settings/exclusion-rules"><svg class="ai" aria-hidden="true"><use href="#i-filter"/></svg>剔除规则</a>
       <a class="ant-chip" href="/settings/spare-parts"><svg class="ai" aria-hidden="true"><use href="#i-setting"/></svg>备件名单设置</a>
-      {% if is_global_admin %}<a class="ant-chip" href="/admin/users"><svg class="ai" aria-hidden="true"><use href="#i-team"/></svg>用户管理</a>{% endif %}
+      {% if is_global_admin %}<a class="ant-chip" href="{{ hub_accounts_url }}"><svg class="ai" aria-hidden="true"><use href="#i-team"/></svg>权限管理中心</a>{% endif %}
     </div>
     {% endif %}
   </div>
 </div>
 
-{% if not summary_only %}<details class="qa">
+{% if not summary_only and not is_store %}<details class="qa">
   <summary>数据质量与透明度 <span class="muted">被剔除的明细 · 剔除 / 修正结果情况</span></summary>
   <div class="inner">
   <div class="ant-flex ant-mb-2"><a class="btn btn-export" href="/export/quality.xlsx?date={{ date }}"><svg class="ai" aria-hidden="true"><use href="#i-download"/></svg>导出 Excel（质量表）</a></div>

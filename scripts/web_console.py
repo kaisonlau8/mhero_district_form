@@ -106,8 +106,78 @@ _mhero_auth_init(
     "district",
     default_mode="off",
     public_get_paths=["/healthz", "/static/brand/*", "/favicon.ico"],
+    admin_paths=[
+        "/notifications",
+        "/notifications/*",
+        "/api/notifications",
+        "/api/notifications/*",
+        "/api/national-recipients",
+        "/api/national-recipients/*",
+        "/contacts/national/*",
+    ],
+    user_get_paths=[
+        "/",
+        "/contacts",
+        "/api/status",
+        "/api/v1/catalog",
+        "/api/v1/datasets/*",
+        "/api/report/latest",
+        "/api/template",
+        "/api/template/download",
+    ],
+    write_role="admin",
     userbar=True,
 )
+
+
+def _district_can_write() -> bool:
+    from flask import g as _fg
+
+    sess = getattr(_fg, "mhero_session", None)
+    if sess is None or getattr(sess, "via", "") == "auth-off":
+        return True
+    return getattr(sess, "role", "") == "admin"
+
+
+def _district_can_view_config() -> bool:
+    from flask import g as _fg
+
+    sess = getattr(_fg, "mhero_session", None)
+    if sess is None or getattr(sess, "via", "") == "auth-off":
+        return True
+    return getattr(sess, "role", "") in ("admin", "readonly_admin")
+
+
+@app.before_request
+def _district_rbac_guard():
+    p = request.path or ""
+    is_config_path = (
+        p == "/notifications"
+        or p.startswith("/notifications/")
+        or p == "/api/notifications"
+        or p.startswith("/api/notifications/")
+        or p == "/api/national-recipients"
+        or p.startswith("/api/national-recipients/")
+        or p.startswith("/contacts/national/")
+    )
+    if is_config_path:
+        if not _district_can_view_config():
+            if p.startswith("/api/"):
+                return jsonify({"ok": False, "error": "forbidden", "message": "无权访问通知与系统配置"}), 403
+            return ("无权访问通知管理", 403)
+        if request.method not in ("GET", "HEAD", "OPTIONS") and not _district_can_write():
+            if p.startswith("/api/"):
+                return jsonify({"ok": False, "error": "forbidden", "message": "当前账号为只读权限，禁止修改配置"}), 403
+            return ("当前账号为只读权限，禁止修改配置", 403)
+    return None
+
+
+@app.context_processor
+def _district_rbac_ctx():
+    return {
+        "can_edit": _district_can_write(),
+        "can_view_config": _district_can_view_config(),
+    }
 
 DEFAULT_TEMPLATE_PATH = PLUGIN_ROOT / "app" / "assets" / "report_template.xlsx"
 TEMPLATE_BACKUP_DIR = PLUGIN_ROOT / "app" / "assets" / "template_backups"
@@ -1109,6 +1179,8 @@ def api_status():
 
 @app.post("/api/browser/launch")
 def api_browser_launch():
+    if not _district_can_write():
+        return jsonify({"ok": False, "error": "当前账号无权启动登录会话"}), 403
     data = request.get_json(force=True, silent=True) or {}
     browser_name = str(data.get("browser") or DEFAULT_BROWSER_NAME)
 
@@ -1195,6 +1267,8 @@ def api_browser_launch():
 
 @app.post("/api/browser/disconnect")
 def api_browser_disconnect():
+    if not _district_can_write():
+        return jsonify({"ok": False, "error": "当前账号无权断开登录会话"}), 403
     _stop_keepalive_process()
     try:
         _state_file(create=False).unlink(missing_ok=True)
@@ -1253,6 +1327,8 @@ def api_template_download():
 
 @app.post("/api/template")
 def api_template_upload():
+    if not _district_can_write():
+        return jsonify({"ok": False, "error": "当前账号无权上传或修改标准模板"}), 403
     if _engine_reportdb():
         return jsonify(_TEMPLATE_RETIRED[0]), _TEMPLATE_RETIRED[1]
     with _pipeline_lock:
@@ -1309,6 +1385,8 @@ def api_report_latest():
 
 @app.post("/api/pipeline/run")
 def api_pipeline_run():
+    if not _district_can_write():
+        return jsonify({"ok": False, "error": "当前账号无权触发同步或生成日报"}), 403
     data = request.get_json(force=True, silent=True) or {}
     with _pipeline_lock:
         if _pipeline_state["running"]:
@@ -1454,6 +1532,8 @@ def api_v1_dataset_xlsx(dataset_id: str):
 
 @app.post("/api/v1/sync")
 def api_v1_sync():
+    if not _district_can_write():
+        return jsonify({"ok": False, "error": "forbidden", "message": "当前账号无权触发数据同步"}), 403
     data = request.get_json(force=True, silent=True) or {}
     dataset = str(data.get("dataset") or "all").strip()
     if dataset not in _SYNC_LABELS:
@@ -1586,12 +1666,7 @@ def api_v1_owners_import():
 
 # ── HeroClaw 通知管理统一模块 ──────────────────────────────────
 def _district_can_edit_notify() -> bool:
-    from flask import g as _fg
-
-    sess = getattr(_fg, "mhero_session", None)
-    if sess is None or getattr(sess, "via", "") == "auth-off":
-        return True
-    return getattr(sess, "role", "") == "admin"
+    return _district_can_write()
 
 
 def _district_notify_actor() -> str:

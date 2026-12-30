@@ -12,7 +12,7 @@ from functools import lru_cache
 from html import escape
 from pathlib import Path
 
-DEFAULT_HUB_URL = "https://oa-m-hero.41box.com/"
+DEFAULT_HUB_URL = "https://sso-after-sales.m-hero.com/"
 _DS_DIR = Path(__file__).resolve().parent / "assets" / "ds"
 _ICONS = ("i-lock", "i-home", "i-logout", "i-user")
 _SYMBOL_RE = re.compile(r"<symbol\b[^>]*id=\"([^\"]+)\"[^>]*>.*?</symbol>", re.S)

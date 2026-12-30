@@ -22,7 +22,7 @@ LOCK_SECONDS = 15 * 60
 IP_WINDOW = 5 * 60
 IP_MAX_FAILS = 10
 SESSION_COOKIE = "reportdb_session"
-ROLES = ("admin", "readonly_admin", "supervisor", "viewer")
+ROLES = ("admin", "readonly_admin", "supervisor", "store", "viewer", "user")
 
 
 def _iters() -> int:
@@ -89,7 +89,7 @@ def create_user(conn: sqlite3.Connection, username: str, password: str | None, *
     if not username or len(username) > 64 or any(c.isspace() for c in username):
         raise AuthError("用户名不能为空、不能含空白、最长 64 位", 400)
     if role not in ROLES:
-        raise AuthError("角色只能是 admin / supervisor / viewer", 400)
+        raise AuthError("角色只能是 admin / readonly_admin / supervisor / store / user", 400)
     if get_user(conn, username):
         raise AuthError(f"用户 {username} 已存在", 409)
     if auth_source == "local":
@@ -125,7 +125,7 @@ def update_user(conn: sqlite3.Connection, user_id: int, actor: str, *, role: str
     new_role = role or u["role"]
     new_disabled = u["disabled"] if disabled is None else int(disabled)
     if new_role not in ROLES:
-        raise AuthError("角色只能是 admin / supervisor / viewer", 400)
+        raise AuthError("角色只能是 admin / readonly_admin / supervisor / store / user", 400)
     if u["role"] == "admin" and (new_role != "admin" or new_disabled):
         others = conn.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND disabled=0 AND id<>?", (user_id,)).fetchone()[0]
         if others == 0:

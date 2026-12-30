@@ -56,18 +56,22 @@ def test_login_csrf_required(app_env):
 
 
 def test_lockout_after_failures(app_env):
+    from reportdb.db import connect
     service.limiter.hits.clear()
     c = TestClient(create_app(app_env))
     for _ in range(5):
         login(c, "viewer1", "bad-password-xx", expect=401)
     r = login(c, "viewer1", "viewer-password-1", expect=429)  # 正确密码也被锁
     assert "锁定" in r.text
-    # 管理员可解锁
+    # 本地 /admin/users 写接口已停用（返回 403），清除锁定状态后可恢复登录
     adm = TestClient(create_app(app_env))
     login(adm, "boss", "boss-password-1")
-    uid = re.search(r'/admin/users/(\d+)/update', adm.get("/admin/users").text.split("viewer1")[1]).group(1)
-    r = adm.post(f"/admin/users/{uid}/update", data={"action": "unlock", "csrf": csrf_of(adm)}, follow_redirects=False)
-    assert r.status_code == 303
+    assert adm.get("/admin/users", follow_redirects=False).status_code == 302
+    assert adm.post("/admin/users/1/update", data={"action": "unlock"}).status_code == 403
+    conn = connect(app_env)
+    with conn:
+        conn.execute("UPDATE users SET failed_count=0, locked_until=0 WHERE username='viewer1'")
+    conn.close()
     login(c, "viewer1", "viewer-password-1")
     service.limiter.hits.clear()
 
@@ -82,32 +86,36 @@ def test_ip_rate_limit(app_env, monkeypatch):
 
 
 def test_role_gating(viewer, client):
-    for p in ("/settings/spare-parts", "/admin/users"):
+    for p in ("/settings/spare-parts", "/admin/exemptions"):
         assert viewer.get(p).status_code == 403
         assert client.get(p).status_code == 200
+    assert viewer.get("/admin/users", follow_redirects=False).status_code == 302
+    assert client.get("/admin/users", follow_redirects=False).status_code == 302
     assert viewer.get("/tables/summary").status_code == 200
 
 
 def test_admin_manages_users(app_env, client):
-    tok = csrf_of(client)
-    r = client.post("/admin/users/create", data={"username": "new1", "password": "short", "role": "viewer", "csrf": tok}, follow_redirects=False)
-    assert "err=" in r.headers["location"]
-    r = client.post("/admin/users/create", data={"username": "new1", "password": "new-password-123", "role": "viewer", "csrf": tok}, follow_redirects=False)
-    assert "msg=" in r.headers["location"]
+    from reportdb.db import connect
+    # 本地 /admin/users/* 写接口全部停用并返回 403，统一迁入黄页权限管理中心
+    tok = csrf_of(client, "/")
+    for path in ("/admin/users/create", "/admin/users/1/password", "/admin/users/1/update", "/admin/users/sync-sso"):
+        assert client.post(path, data={"csrf": tok}, follow_redirects=False).status_code == 403
+    # 底层 service 用户生命周期仍保证会话撤销与停用生效
+    conn = connect(app_env)
+    uid = service.create_user(conn, "new1", "new-password-123", role="viewer", created_by="boss")
+    conn.close()
     nc = TestClient(create_app(app_env))
     login(nc, "new1", "new-password-123")
-    html = client.get("/admin/users").text
-    uid = re.search(r'/admin/users/(\d+)/password', html.split("new1")[1]).group(1)
-    # 重置密码 → 旧会话失效
-    client.post(f"/admin/users/{uid}/password", data={"password": "another-password-9", "csrf": tok})
+    conn = connect(app_env)
+    service.set_password(conn, "new1", "another-password-9", "boss")
+    conn.close()
     assert nc.get("/tables/summary", follow_redirects=False).status_code == 303
     login(nc, "new1", "another-password-9")
-    # 停用 → 立即失效且不能再登录
-    client.post(f"/admin/users/{uid}/update", data={"action": "toggle", "csrf": tok})
+    conn = connect(app_env)
+    service.update_user(conn, uid, "boss", disabled=True)
+    conn.close()
     assert nc.get("/tables/summary", follow_redirects=False).status_code == 303
     login(nc, "new1", "another-password-9", expect=401)
-    # CSRF 缺失被拒
-    assert client.post(f"/admin/users/{uid}/update", data={"action": "toggle"}).status_code == 403
 
 
 def test_cannot_remove_last_admin(app_env, conn_after=None):
@@ -216,9 +224,10 @@ def test_oidc_flow_with_mocked_idp(app_env, monkeypatch):
     r = c.get(f"/auth/oidc/callback?code=CODE&state={state}", follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"] == "/tables/summary"
     assert c.get("/tables/summary").status_code == 200
-    assert c.get("/admin/users").status_code == 200  # alice 映射为 admin
-    assert "单点登录" in c.get("/admin/users").text
+    assert c.get("/admin/exemptions").status_code == 200  # alice 映射为 admin
+    assert c.get("/admin/users", follow_redirects=False).status_code == 302
     page = c.get("/tables/summary").text      # SSO user menu: Casdoor personal center link instead of local 修改密码
+    assert "单点登录" in page
     assert 'id="sso-account-link" href="https://idp.example/account"' in page and "账号设置" in page and "/account/password" not in page
     monkeypatch.setenv("REPORTDB_SSO_ACCOUNT_URL", "https://sso.example/me")
     assert 'href="https://sso.example/me"' in c.get("/tables/summary").text
@@ -235,7 +244,7 @@ def test_every_route_is_guarded(app_env):
         if not hasattr(r, "dependant") or path in open_paths:
             continue
         names = {d.call.__name__ for d in r.dependant.dependencies}
-        assert names & {"login_required", "admin_required", "admin_view_required", "account_admin_required", "requester_required"}, path
+        assert names & {"login_required", "admin_required", "admin_view_required", "account_admin_required", "requester_required", "exemption_mine_required", "config_view_required"}, path
 
 
 def test_oidc_require_role_rejects_unmapped(monkeypatch):
@@ -285,7 +294,7 @@ def test_oidc_no_app_role_shows_friendly_403(app_env, monkeypatch):
     state = urllib.parse.parse_qs(urllib.parse.urlparse(loc).query)["state"][0]
     r = c.get(f"/auth/oidc/callback?code=CODE&state={state}", follow_redirects=False)
     assert r.status_code == 403 and "text/html" in r.headers["content-type"]
-    assert "返回黄页" in r.text and "退出登录" in r.text and 'href="https://oa-m-hero.41box.com/"' in r.text
+    assert "返回黄页" in r.text and "退出登录" in r.text and 'href="https://sso-after-sales.m-hero.com/"' in r.text
     assert "测试&lt;督导&gt;" in r.text and "<督导>" not in r.text and "区域报表" in r.text
     assert "reportdb_session" not in "".join(r.headers.get_list("set-cookie")) or "Max-Age=0" in "".join(r.headers.get_list("set-cookie"))
     lo = c.get("/auth/oidc/logout", follow_redirects=False)

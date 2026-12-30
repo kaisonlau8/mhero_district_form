@@ -120,7 +120,7 @@ def test_interaction_feedback_markup(anon, client):
     assert 'class="ant-btn ant-btn-primary" type="submit"' in login_html
 
 
-def test_reportdb_and_district_notifications_management(client, viewer, tmp_path, monkeypatch):
+def test_reportdb_and_district_notifications_management(client, viewer, app_env, tmp_path, monkeypatch):
     import re
     import sqlite3
 
@@ -141,8 +141,8 @@ def test_reportdb_and_district_notifications_management(client, viewer, tmp_path
     assert "督导提交指标修正或剔除申请提醒" in r_page.text
     assert "▼" not in r_page.text and "▾" not in r_page.text
 
-    # 普通只读 viewer 可查看但不可修改
-    assert viewer.get("/notifications").status_code == 200
+    # 普通用户（user/viewer）无权访问通知管理与规则配置（全部 403）
+    assert viewer.get("/notifications").status_code == 403
     assert viewer.post("/api/notifications/rules", json={"name": "禁止"}).status_code == 403
     assert viewer.post("/api/notifications/rules/report_exemption_submitted/toggle", json={"enabled": False}).status_code == 403
     assert viewer.post("/api/notifications/rules/report_exemption_submitted/delete").status_code == 403
@@ -191,11 +191,14 @@ def test_reportdb_and_district_notifications_management(client, viewer, tmp_path
     r_del = client.post(f"/api/notifications/rules/{rule_id}/delete")
     assert r_del.status_code == 200
 
-    # 审计表记录 notify.* 操作
-    users_html = client.get("/admin/users").text
-    assert "保存通知规则" in users_html
-    assert "启停通知规则" in users_html
-    assert "测试通知规则" in users_html
+    # 审计表记录 notify.* 操作（本地 /admin/users 已停用并迁入黄页权限管理中心）
+    assert client.get("/admin/users", follow_redirects=False).status_code == 302
+    con_a = sqlite3.connect(str(app_env))
+    try:
+        actions = {r[0] for r in con_a.execute("SELECT action FROM audit_log").fetchall()}
+    finally:
+        con_a.close()
+    assert {"notify.save", "notify.toggle", "notify.test", "notify.delete"}.issubset(actions)
 
     # 2) DMS 数据同步控制台（Flask）通知管理页 + 首页联动单一配置源
     import scripts.web_console as dms_wc
@@ -407,7 +410,7 @@ def test_reportdb_exemption_notify_dispatches_all_reviewed_and_resolves_admin(tm
     assert dispatched[0]["context"]["申请人"] == "张督导"
 
     # 页面展示全部解析为真实姓名，严禁直接暴露 11 位登录手机号
-    for path_chk in ("/admin/users", "/admin/users/2/stores", "/admin/exemptions?status=", "/admin/exemptions/1", "/account/password"):
+    for path_chk in ("/admin/exemptions?status=", "/admin/exemptions/1", "/account/password"):
         page_html = adm.get(path_chk).text
         assert "13800008888" not in page_html, (path_chk, "不应暴露管理员手机号")
         assert "13700007777" not in page_html, (path_chk, "不应暴露督导手机号")
@@ -438,8 +441,8 @@ def test_national_recipients_crud_and_no_phone_exposure(client, viewer, tmp_path
     monkeypatch.setattr(dsync, "NATIONAL_PATH", nat_file)
     monkeypatch.setattr(rmod, "_default_resolve_phone_to_open_id", lambda ph: "ou_ext_1" if ph == "13900003333" else "")
 
-    # 1) /report/ 全国收件人 CRUD + RBAC + 零手机号泄露
-    assert viewer.get("/api/national-recipients").status_code == 200
+    # 1) /report/ 全国收件人 CRUD + RBAC + 零手机号泄露（普通 user 不可访问通知收件人配置 -> 403）
+    assert viewer.get("/api/national-recipients").status_code == 403
     assert viewer.post("/api/national-recipients", json={"name": "越权", "phone": "13900003333"}).status_code == 403
 
     r_add_dir = client.post("/api/national-recipients", json={"name": "张督导", "open_id": "ou_sup_1", "note": "华中"})
@@ -501,10 +504,9 @@ def test_ui_copy_has_no_internal_jargon(client):
         for bad in ("已脱敏：VIN", "已授权完整视图", "客户级字段已脱敏", "processor.py", "origin=backlog"):
             assert bad not in html, (path, bad)
 
-    users_html = client.get("/admin/users").text
-    for bad in ("（local）", "(local)", "（oidc）", "(oidc)", "local ·", "oidc ·", "脱敏明细", "未脱敏 VIN/姓名"):
-        assert bad not in users_html, bad
-    assert "查看完整客户信息" in users_html
+    # 本地 /admin/users 已停用并 302 跳转黄页权限管理中心
+    r_users = client.get("/admin/users", follow_redirects=False)
+    assert r_users.status_code == 302 and r_users.headers["location"].endswith("/admin/accounts")
 
     account_html = client.get("/account/password").text
     for bad in ("VIN/姓名脱敏", "完整明细："):

@@ -32,9 +32,17 @@ from . import exemptions as ex_mod
 from . import spare as spare_mod
 from . import stores as stores_mod
 from . import recipients as recip_mod
-from .auth import AuthError, get_backend, service, sso_sync
+from .auth import AuthError, get_backend, service
 from .forbidden_page import DEFAULT_HUB_URL, render_no_access
 from .auth.oidc import STATE_COOKIE
+
+try:
+    from mhero_auth import policy as _mhero_policy, roles as _mhero_roles
+    from mhero_auth.core import Session as _MHeroSession
+except ImportError:  # pragma: no cover
+    _mhero_policy = None
+    _mhero_roles = None
+    _MHeroSession = None
 from .masking import (
     mask_exemption_log_row,
     mask_exemption_row,
@@ -151,19 +159,308 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     class NotAuthenticated(Exception):
         pass
 
+    def _norm_role(raw: Any) -> str:
+        r = str(raw or "").strip().lower()
+        if r in ("admin", "readonly_admin", "supervisor", "store", "user"):
+            return r
+        if r == "viewer":
+            return "user"
+        return "user"
+
+    def _norm_region_val(raw: Any) -> str:
+        if _mhero_policy is not None:
+            return _mhero_policy.normalize_region(raw)
+        return str(raw or "").strip()
+
+    def _hub_accounts_url(request: Request | None = None) -> str:
+        hub = (os.getenv("MHERO_AUTH_HUB_URL") or os.getenv("MHERO_HUB_URL") or DEFAULT_HUB_URL).strip().rstrip("/")
+        return f"{hub}/admin/accounts"
+
     class Principal:
-        def __init__(self, row, csrf):
-            self.id, self.username, self.role = row["id"], row["username"], row["role"]
+        def __init__(
+            self,
+            row,
+            csrf: str,
+            *,
+            effective_role: str | None = None,
+            regions: tuple[str, ...] = (),
+            store_codes: tuple[str, ...] = (),
+            store_names: tuple[str, ...] = (),
+            policy_regions_explicit: bool = False,
+            region_scope_mode: bool = True,
+            apps: tuple[str, ...] = (),
+            global_admin_override: bool | None = None,
+        ):
+            raw_role = _norm_role(row["role"])
+            self.id = row["id"]
+            self.username = row["username"]
+            self.global_role = raw_role
+            self.role = _norm_role(effective_role or raw_role)
             self.display_name = row["display_name"] or row["username"]
-            self.full_detail = bool(row["full_detail"]) or row["role"] in ("admin", "readonly_admin", "supervisor")  # 督导 / 只读管理员看未脱敏明细
-            self.auth_source, self.csrf = row["auth_source"], csrf
+            self.auth_source = row["auth_source"]
+            self.csrf = csrf
             self.supervisor_name = row["supervisor_name"] or ""
-            self.can_request = row["role"] in ("supervisor", "admin")
-            self.can_view_admin = row["role"] in ("admin", "readonly_admin")      # 只读管理员：管理页只能看
             keys = row.keys()
-            # 账号 / 权限管理只归统一登录的全局超级管理员；本地应急管理员（auth_source=local）同样视为全局
-            self.global_admin = row["role"] == "admin" and (row["auth_source"] == "local" or bool(row["global_admin"] if "global_admin" in keys else 0))
-            self.preview_admin = ""      # 管理员「以某位督导身份」只读预览时，这里是真实管理员的用户名
+            ga_row = bool(row["global_admin"] if "global_admin" in keys else 0)
+            self.global_admin = (
+                bool(global_admin_override)
+                if global_admin_override is not None
+                else (self.role == "admin" and (row["auth_source"] == "local" or ga_row))
+            )
+            self.regions: tuple[str, ...] = tuple(regions or ())
+            self.store_codes: tuple[str, ...] = tuple(
+                str(c).strip().upper() for c in (store_codes or ()) if str(c).strip()
+            )
+            self.store_names: tuple[str, ...] = tuple(
+                str(n).strip() for n in (store_names or ()) if str(n).strip()
+            )
+            self.policy_regions_explicit: bool = bool(policy_regions_explicit)
+            self.region_scope_mode: bool = bool(region_scope_mode)
+            self.apps: tuple[str, ...] = tuple(apps or ())
+            self.full_detail = self.role in ("admin", "readonly_admin", "supervisor", "store")
+            self.can_request = self.role in ("supervisor", "admin")
+            self.can_view_admin = self.role in ("admin", "readonly_admin")
+            self.preview_admin = ""
+            if _MHeroSession is not None:
+                self.session = _MHeroSession(
+                    sub=str(self.id),
+                    name=self.username,
+                    display=self.display_name,
+                    email="",
+                    role=self.role,
+                    exp=0.0,
+                    via="session",
+                    apps=self.apps,
+                    ga=self.global_admin,
+                    gr=(raw_role == "readonly_admin"),
+                    global_role=raw_role,
+                    regions=self.regions,
+                    store_codes=self.store_codes,
+                    store_names=self.store_names,
+                )
+            else:
+                self.session = None
+
+        @property
+        def is_admin(self) -> bool:
+            return self.role == "admin"
+
+        @property
+        def is_readonly_admin(self) -> bool:
+            return self.role == "readonly_admin"
+
+        @property
+        def is_supervisor(self) -> bool:
+            return self.role == "supervisor"
+
+        @property
+        def is_store(self) -> bool:
+            return self.role == "store"
+
+        @property
+        def is_user(self) -> bool:
+            return self.role == "user"
+
+        @property
+        def can_write(self) -> bool:
+            return self.role in ("admin", "supervisor") and not self.preview_admin
+
+        @property
+        def can_write_global(self) -> bool:
+            return self.role == "admin" and not self.preview_admin
+
+        @property
+        def can_view_config(self) -> bool:
+            return self.role in ("admin", "readonly_admin")
+
+        @property
+        def can_view_details(self) -> bool:
+            return self.role in ("admin", "readonly_admin", "supervisor", "store")
+
+        def can_write_region(self, region: str | None, conn=None) -> bool:
+            if self.preview_admin:
+                return False
+            if self.role == "admin":
+                return True
+            if self.role != "supervisor":
+                return False
+            norm = _norm_region_val(region)
+            if not norm:
+                return False
+            if self.regions:
+                return norm in {_norm_region_val(r) for r in self.regions if _norm_region_val(r)}
+            if conn is not None and not self.policy_regions_explicit:
+                sr = ex_mod.supervisor_stores(conn, self.username, self.supervisor_name or "")
+                return norm in {_norm_region_val(r["region"]) for r in sr if r["region"]}
+            return False
+
+        def can_write_store(self, store_code_or_name: str | None, conn=None) -> bool:
+            if self.preview_admin:
+                return False
+            if self.role == "admin":
+                return True
+            if self.role != "supervisor":
+                return False
+            raw = str(store_code_or_name or "").strip()
+            if not raw:
+                return False
+            if conn is not None:
+                scope = ex_mod.scope_for(conn, self)
+                if scope is not None:
+                    low = raw.casefold()
+                    if low in scope["codes"] or low in scope["names"]:
+                        return True
+                    st_row = conn.execute(
+                        "SELECT region FROM stores WHERE active=1 AND (lower(trim(code))=? OR lower(trim(name))=?) LIMIT 1",
+                        (low, low),
+                    ).fetchone()
+                    if st_row and st_row["region"]:
+                        return self.can_write_region(st_row["region"], conn=conn)
+            if self.session is not None:
+                return self.session.can_write_store(raw)
+            return False
+
+        def can_read_store(self, store_code: str | None, conn=None, *, host_header: str = "") -> bool:
+            if self.role in ("admin", "readonly_admin", "supervisor"):
+                return True
+            if self.role != "store":
+                return False
+            raw = str(store_code or "").strip().upper()
+            if not raw or not self.store_codes:
+                return False
+            allowed = set(self.store_codes)
+            if raw in allowed:
+                return True
+            sg_detail = entity_links_mod.lookup_store_detail(raw, host_header=host_header)
+            canon = str(sg_detail.get("code") or "").strip().upper()
+            if canon and canon in allowed:
+                return True
+            if conn is not None:
+                exp_codes, _ = stores_mod.expand_store_match_keys(conn, store=raw)
+                if any(c.upper() in allowed for c in exp_codes):
+                    return True
+                for bound_code in allowed:
+                    b_codes, _ = stores_mod.expand_store_match_keys(conn, store=bound_code)
+                    if raw.casefold() in b_codes or (canon and canon.casefold() in b_codes):
+                        return True
+            if self.session is not None:
+                return self.session.can_read_store(raw)
+            return False
+
+        def scope_badge(self) -> tuple[str, str]:
+            if self.role == "supervisor":
+                regs = [str(r).strip() for r in self.regions if str(r).strip()]
+                if regs:
+                    short = regs[0] if len(regs) == 1 else f"{regs[0]}等{len(regs)}区"
+                    return short, "、".join(regs)
+            if self.role == "store":
+                names = [str(n).strip() for n in self.store_names if str(n).strip()]
+                if names:
+                    if len(names) == 1:
+                        short = re.sub(r"^猛士汽车", "", names[0]).strip() or names[0]
+                        return short, names[0]
+                    return f"{len(names)}家门店", "、".join(names)
+                if self.store_codes:
+                    short = self.store_codes[0] if len(self.store_codes) == 1 else f"{len(self.store_codes)}家门店"
+                    return short, "、".join(self.store_codes)
+            return "", ""
+
+    def _build_live_principal(conn, row, csrf: str) -> Principal:
+        raw_role = _norm_role(row["role"])
+        uname = str(row["username"] or "").strip()
+        disp = str(row["display_name"] or uname).strip()
+        sup_name = str(row["supervisor_name"] or "").strip()
+        keys = row.keys()
+        ga = (raw_role == "admin") and (row["auth_source"] == "local" or bool(row["global_admin"] if "global_admin" in keys else 0))
+
+        ov_path = os.getenv("MHERO_AUTH_ROLE_OVERRIDES_FILE", "").strip()
+        pol_path = _mhero_policy.policy_path(os.environ, overrides_file=ov_path) if _mhero_policy is not None else ""
+        has_pol = bool(pol_path and _mhero_policy is not None and _mhero_policy.policy_file_exists(pol_path))
+
+        eff = raw_role
+        if _mhero_roles is not None and ov_path:
+            eff = _norm_role(_mhero_roles.effective_role(raw_role, uname, "report", global_admin=ga, path=ov_path))
+
+        effective_apps: tuple[str, ...] = ()
+        if has_pol and _mhero_policy is not None:
+            effective_apps = _mhero_policy.resolve_effective_apps(
+                uname,
+                raw_role,
+                global_admin=ga,
+                global_readonly_admin=(raw_role == "readonly_admin"),
+                path=pol_path,
+            )
+            if not ga and "report" not in effective_apps:
+                raise HTTPException(403, "当前账号未开通「区域报表」访问权限，请联系管理员在权限管理中心开通")
+
+        binding = (
+            _mhero_policy.get_account_binding(uname, pol_path)
+            if (has_pol and _mhero_policy is not None)
+            else {"regions": [], "store_codes": [], "use_template_apps": True, "custom_apps": []}
+        )
+
+        user_regions: tuple[str, ...] = ()
+        policy_regions_explicit = False
+        region_scope_mode = True
+        user_store_codes: tuple[str, ...] = ()
+        user_store_names: tuple[str, ...] = ()
+
+        if eff == "supervisor":
+            if binding["regions"]:
+                user_regions = tuple(binding["regions"])
+                policy_regions_explicit = True
+                region_scope_mode = True
+            else:
+                found_regs: list[str] = []
+                if _mhero_policy is not None:
+                    found_regs = list(_mhero_policy.lookup_contacts_supervisor_regions(sup_name or disp, uname))
+                if found_regs:
+                    region_scope_mode = True
+                else:
+                    region_scope_mode = False
+                    sr = ex_mod.supervisor_stores(conn, uname, sup_name)
+                    seen_r: set[str] = set()
+                    for r in sr:
+                        nr = _norm_region_val(r["region"])
+                        if nr and nr not in seen_r:
+                            seen_r.add(nr)
+                            found_regs.append(nr)
+                user_regions = tuple(found_regs)
+        elif eff == "store":
+            if has_pol:
+                codes = list(binding["store_codes"])
+            else:
+                codes = [
+                    str(r[0]).strip().upper()
+                    for r in conn.execute("SELECT store_code FROM user_stores WHERE user_id=? ORDER BY store_code", (row["id"],))
+                    if str(r[0] or "").strip()
+                ]
+            user_store_codes = tuple(codes)
+            if user_store_codes:
+                names: list[str] = []
+                db_names = {
+                    str(r["code"]).strip().upper(): str(r["name"]).strip()
+                    for r in conn.execute("SELECT code, name FROM stores")
+                    if r["code"] and r["name"]
+                }
+                fallback_names = _mhero_policy.resolve_store_names(user_store_codes) if _mhero_policy is not None else user_store_codes
+                for idx, c in enumerate(user_store_codes):
+                    nm = db_names.get(c) or (fallback_names[idx] if idx < len(fallback_names) else c)
+                    names.append(nm)
+                user_store_names = tuple(names)
+
+        return Principal(
+            row,
+            csrf,
+            effective_role=eff,
+            regions=user_regions,
+            store_codes=user_store_codes,
+            store_names=user_store_names,
+            policy_regions_explicit=policy_regions_explicit,
+            region_scope_mode=region_scope_mode,
+            apps=effective_apps,
+            global_admin_override=ga,
+        )
 
     def client_ip(request: Request) -> str:
         h = request.headers
@@ -174,41 +471,114 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return (os.getenv("REPORTDB_COOKIE_SECURE", "") == "1" or request.url.scheme == "https"
                 or request.headers.get("x-forwarded-proto", "") == "https")
 
+    _SAFE_WRITE_PATHS = {"/logout", "/account/password", "/admin/preview/exit"}
+
+    _USER_SUMMARY_PREFIXES = ("/tables/", "/export/tables/", "/export/tables-view/", "/api/tables/", "/stores/")
+    _USER_SUMMARY_EXACT = {
+        "/",
+        "/export/home.xlsx",
+        "/api/snapshots",
+        "/api/health",
+        "/api/tables",
+        "/api/stores",
+        "/stores",
+        "/export/stores.xlsx",
+        "/reports/daily",
+        "/reports/weekly",
+        "/reports/weekly/demo",
+        "/export/daily-history.xlsx",
+        "/export/daily-report.xlsx",
+        "/account/password",
+        "/logout",
+        "/admin/preview/exit",
+    }
+
+    def _user_summary_path(request: Request) -> bool:
+        """用户（user）只看汇总：首页、各汇总表、门店汇总（不含单车明细与申请）、日报（不含明细版）、周报。"""
+        if request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path not in _SAFE_WRITE_PATHS:
+            return False
+        path = request.url.path
+        if path == "/export/daily-report.xlsx" and request.query_params.get("detail") not in (None, "", "0"):
+            return False
+        return path in _USER_SUMMARY_EXACT or path.startswith(_USER_SUMMARY_PREFIXES)
+
+    _STORE_ALLOWED_PREFIXES = (
+        "/tables/",
+        "/export/tables/",
+        "/export/tables-view/",
+        "/api/tables/",
+        "/stores/",
+        "/export/stores/",
+        "/data/",
+        "/api/data/",
+        "/export/data/",
+    )
+    _STORE_ALLOWED_EXACT = {
+        "/",
+        "/export/home.xlsx",
+        "/api/snapshots",
+        "/api/health",
+        "/api/tables",
+        "/api/stores",
+        "/stores",
+        "/export/stores.xlsx",
+        "/exemptions/mine",
+        "/export/exemptions/mine.xlsx",
+        "/reports/daily",
+        "/reports/weekly",
+        "/reports/weekly/demo",
+        "/export/daily-history.xlsx",
+        "/export/daily-report.xlsx",
+        "/account/password",
+        "/logout",
+        "/admin/preview/exit",
+    }
+
+    def _store_allowed_path(request: Request) -> bool:
+        """门店（store）严格按绑定门店行级隔离且全只读：允许汇总/本店明细/本店申请（只读），禁止申请提交、管理配置与通知管理。"""
+        if request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path not in _SAFE_WRITE_PATHS:
+            return False
+        path = request.url.path
+        return path in _STORE_ALLOWED_EXACT or path.startswith(_STORE_ALLOWED_PREFIXES)
+
     def login_required(request: Request, conn=Depends(get_conn)) -> Principal:
         got = service.load_session(conn, request.cookies.get(service.SESSION_COOKIE))
         if not got:
             raise NotAuthenticated()
-        p = Principal(*got)
+        p = _build_live_principal(conn, *got)
         pv = request.cookies.get(PREVIEW_COOKIE)
         if pv and p.role == "admin" and pv.isdigit():
             t = conn.execute("SELECT * FROM users WHERE id=? AND role='supervisor' AND disabled=0", (int(pv),)).fetchone()
             if t:
-                # 只读预览：以该督导的身份看页面（看到的范围、可申请的车辆与他一致），但任何写操作都被拒绝
                 if request.method not in ("GET", "HEAD") and request.url.path not in ("/admin/preview/exit", "/logout"):
                     raise HTTPException(403, "预览模式只读：请先「退出预览」")
-                q = Principal(t, p.csrf)
+                q = _build_live_principal(conn, t, p.csrf)
                 q.preview_admin = p.username
                 p = q
-        if p.role == "viewer" and not _summary_path(request):
-            raise HTTPException(403, "你的账号是「用户」，只能查看汇总报表（首页 / 报表 / 日报），不能查看明细")
+        # 停用本地 /admin/users/* 写接口，GET /admin/users* 统一 302 跳转黄页权限中心
+        if request.url.path == "/admin/users" or request.url.path.startswith("/admin/users/"):
+            request.state.principal = p
+            request.state.mhero_session = p.session
+            return p
+        # 全局写保护：只读管理员 / 门店 / 用户严禁写操作
+        if request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path not in _SAFE_WRITE_PATHS:
+            if p.role == "readonly_admin":
+                raise HTTPException(403, "只读管理员只能查看，不能修改")
+            if p.role == "store":
+                raise HTTPException(403, "门店账号为只读权限，不能修改或提交")
+            if p.role == "user":
+                raise HTTPException(403, "当前账号为只读权限，不能修改或提交")
+        if p.role == "user" and not _user_summary_path(request):
+            raise HTTPException(403, "你的账号是「用户」，只能查看汇总报表，不能查看明细或配置")
+        if p.role == "store" and not _store_allowed_path(request):
+            raise HTTPException(403, "门店账号仅可查看已绑定门店的数据与申请，无权访问该页面")
         request.state.principal = p
+        request.state.mhero_session = p.session
         return p
-
-    _SUMMARY_PREFIXES = ("/tables/", "/export/tables/", "/export/tables-view/", "/api/tables", "/api/notifications/", "/api/national-recipients")
-    _SUMMARY_EXACT = {"/", "/export/home.xlsx", "/api/snapshots", "/api/health", "/reports/daily", "/reports/weekly", "/reports/weekly/demo",
-                      "/export/daily-history.xlsx", "/export/daily-report.xlsx", "/account/password", "/logout",
-                      "/admin/preview/exit", "/notifications", "/notifications/heroclaw"}
-
-    def _summary_path(request: Request) -> bool:
-        """用户（viewer）只看汇总：首页、各汇总表、日报（不含明细版）。"""
-        path = request.url.path
-        if path == "/export/daily-report.xlsx" and request.query_params.get("detail") not in (None, "", "0"):
-            return False
-        return path in _SUMMARY_EXACT or path.startswith(_SUMMARY_PREFIXES)
 
     def admin_required(p: Principal = Depends(login_required)) -> Principal:
         """写操作 / 审批 / 设置：本系统超级管理员（全局超级管理员，或黄页里给区域报表单独设为超级管理员）。"""
-        if p.role != "admin":
+        if p.role != "admin" or p.preview_admin:
             raise HTTPException(403, "只读管理员只能查看，不能修改" if p.role == "readonly_admin" else "需要管理员权限")
         return p
 
@@ -216,6 +586,12 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         """管理页的查看（审批列表、规则、备件设置及其导出）：超级管理员或只读管理员。"""
         if not p.can_view_admin:
             raise HTTPException(403, "需要管理员权限")
+        return p
+
+    def config_view_required(p: Principal = Depends(login_required)) -> Principal:
+        """通知管理与收件人查看：仅超级管理员与只读管理员可见。"""
+        if not p.can_view_config:
+            raise HTTPException(403, "无权查看系统配置与通知管理")
         return p
 
     def account_admin_required(p: Principal = Depends(login_required)) -> Principal:
@@ -305,12 +681,34 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         def _sanitize_detail(text: Any) -> str:
             return mask_sensitive_text(recip_mod.sanitize_phones_in_text(text, name_map))
 
+        is_global_admin = bool(user and getattr(user, "global_admin", False))
+        role_val = getattr(user, "role", "") if user else ""
+        role_label = {
+            "admin": "超级管理员" if is_global_admin else "本系统超级管理员",
+            "readonly_admin": "只读管理员",
+            "supervisor": "督导",
+            "store": "门店",
+            "user": "用户",
+        }.get(role_val, "用户")
+        scope_short, scope_title = user.scope_badge() if user and hasattr(user, "scope_badge") else ("", "")
+
         return {
             "request": request, "date": cur, "snaps": snaps, "snap": info, "user": user,
-            "csrf": getattr(user, "csrf", ""), "is_admin": bool(user and user.role == "admin"),
+            "csrf": getattr(user, "csrf", ""),
+            "is_admin": bool(user and user.role == "admin" and not getattr(user, "preview_admin", "")),
+            "is_readonly_admin": bool(user and user.role == "readonly_admin"),
+            "is_supervisor": bool(user and user.role == "supervisor"),
+            "is_store": bool(user and user.role == "store"),
+            "is_user": bool(user and user.role == "user"),
             "can_view_admin": bool(user and getattr(user, "can_view_admin", False)),
-            "is_global_admin": bool(user and getattr(user, "global_admin", False)),
-            "summary_only": bool(user and user.role == "viewer"),
+            "can_view_config": bool(user and getattr(user, "can_view_config", False)),
+            "is_global_admin": is_global_admin,
+            "summary_only": bool(user and user.role == "user"),
+            "store_unbound": bool(user and user.role == "store" and not getattr(user, "store_codes", ())),
+            "role_label": role_label,
+            "scope_badge_short": scope_short,
+            "scope_badge_title": scope_title,
+            "hub_accounts_url": _hub_accounts_url(request),
             "stores_synced_at": get_meta(conn, "stores_directory_synced_at") or get_meta(conn, "stores_synced_at"),
             "can_change_password": bool(user and backend.manages_users and user.auth_source == "local"),
             # SSO (OIDC) users manage their password in the IdP's personal center (Casdoor /account)
@@ -322,6 +720,189 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             **entity_links_mod.build_template_helpers(request, enabled=bool(user), conn=conn, date=cur),
             **extra,
         }
+
+    def _store_scope(conn, user: Principal) -> dict[str, Any] | None:
+        """门店（store）角色的行级隔离上下文；非 store 角色返回 None。"""
+        if not user or not user.is_store:
+            return None
+        raw_codes = {str(c).strip().upper() for c in (user.store_codes or ()) if str(c).strip()}
+        if not raw_codes:
+            return {
+                "unbound": True,
+                "raw_codes": set(),
+                "codes": set(),
+                "names": set(),
+                "display_names": [],
+                "regions": [],
+            }
+        codes_l: set[str] = {c.casefold() for c in raw_codes}
+        names_l: set[str] = {n.casefold() for n in (user.store_names or ()) if n}
+        display_names: list[str] = []
+        regions_found: list[str] = []
+        seen_dn: set[str] = set()
+        seen_rg: set[str] = set()
+        for c in sorted(raw_codes):
+            ec, en = stores_mod.expand_store_match_keys(conn, store=c)
+            codes_l.update(ec)
+            names_l.update(en)
+            row = conn.execute(
+                "SELECT code, name, region FROM stores WHERE upper(trim(code))=? LIMIT 1",
+                (c,),
+            ).fetchone()
+            if row:
+                if row["code"]:
+                    codes_l.add(str(row["code"]).strip().casefold())
+                    raw_codes.add(str(row["code"]).strip().upper())
+                if row["name"]:
+                    nm = str(row["name"]).strip()
+                    names_l.add(nm.casefold())
+                    if nm not in seen_dn:
+                        seen_dn.add(nm)
+                        display_names.append(nm)
+                if row["region"]:
+                    rg = str(row["region"]).strip()
+                    if rg not in seen_rg:
+                        seen_rg.add(rg)
+                        regions_found.append(rg)
+        for nm in user.store_names or ():
+            if nm and nm not in seen_dn:
+                seen_dn.add(nm)
+                display_names.append(nm)
+        return {
+            "unbound": False,
+            "raw_codes": raw_codes,
+            "codes": codes_l,
+            "names": names_l,
+            "display_names": sorted(display_names),
+            "regions": sorted(regions_found),
+        }
+
+    def _matches_store_scope(st: dict[str, Any], st_scope: dict[str, Any] | None) -> bool:
+        if st_scope is None:
+            return True
+        if st_scope["unbound"]:
+            return False
+        sc = str(st.get("code") or "").strip().casefold()
+        sn = str(st.get("name") or "").strip().casefold()
+        return bool((sc and sc in st_scope["codes"]) or (sn and sn in st_scope["names"]))
+
+    _HOME_TO_IND = {
+        "task": "task",
+        "first": "first_service",
+        "second": "second_service",
+        "new": "new_policy",
+        "renewal": "renewal",
+    }
+
+    def _store_home_table(conn, date: str, st_scope: dict[str, Any], sort: str = "") -> dict:
+        """门店（store）角色的首页与总表：严格仅展示已绑定门店行，不含全国或其他门店。"""
+        cols = []
+        for k in HOME_ORDER:
+            if k == "spare":
+                cols.append({"key": "spare", "title": "常备件备库率", "sub": "/".join(reversed(HOME_SUB["spare"])), "rate_h": "备库率"})
+            else:
+                ind_k = _HOME_TO_IND[k]
+                cols.append({
+                    "key": k,
+                    "title": ex_mod.INDICATORS[ind_k].title,
+                    "sub": "/".join(reversed(HOME_SUB[k])),
+                    "rate_h": ex_mod.INDICATORS[ind_k].title,
+                })
+        sort = sort if sort in HOME_ORDER else HOME_ORDER[0]
+        sort_title = ("常备件备库率" if sort == "spare" else ex_mod.INDICATORS[_HOME_TO_IND[sort]].title) + "名次"
+        if st_scope["unbound"]:
+            return {"cols": cols, "rows": [], "sort": sort, "sort_title": sort_title, "entity_label": "门店"}
+        data = _store_view(conn, date)
+        bound = [_fmt_store(s) for s in data["stores"] if _matches_store_scope(s, st_scope)]
+        rows = []
+        for idx, s in enumerate(bound, 1):
+            cells = []
+            for k in HOME_ORDER:
+                if k == "spare":
+                    sp = s["spare"]
+                    cells.append({
+                        "v": sp["rate_t"],
+                        "raw": sp["rate"],
+                        "hit": 1 if sp["ok"] else (0 if sp["rate"] is not None else None),
+                        "den": 1 if sp["rate"] is not None else None,
+                        "rank": sp["rank"],
+                        "tone": "",
+                    })
+                else:
+                    c = s["ind"][_HOME_TO_IND[k]]
+                    cells.append({
+                        "v": c["rate_t"],
+                        "raw": c["rate"],
+                        "hit": c["num"],
+                        "den": c["den"],
+                        "rank": c["rank"],
+                        "tone": "",
+                    })
+            rows.append({"label": s["name"], "total": False, "pos": idx, "cells": cells})
+        return {"cols": cols, "rows": rows, "sort": sort, "sort_title": sort_title, "entity_label": "门店"}
+
+    def _filter_sheet_for_store(conn, date: str, sheet: Sheet, st_scope: dict[str, Any]) -> Sheet:
+        """门店角色查看 /tables/* /api/tables/* /export/tables/* 时，严格过滤为绑定门店数据（无全国及其他门店）。"""
+        if sheet.slug == "spare-parts":
+            m = dict(sheet.matrix or {})
+            if st_scope["unbound"]:
+                m["rows"] = []
+            else:
+                m["rows"] = [r for r in m.get("rows", []) if _matches_store_scope(r, st_scope)]
+            return Sheet(sheet.slug, sheet.name, [], sheet.extra_cells, sheet.extra_fmts, m)
+        if sheet.slug == "direct-stores":
+            new_blocks = []
+            for b in sheet.blocks:
+                kept = [] if st_scope["unbound"] else [
+                    r for r in b.rows if str(r[0] or "").strip().casefold() in st_scope["names"]
+                ]
+                new_blocks.append(replace(b, rows=kept, total=None))
+            return Sheet(sheet.slug, sheet.name, new_blocks, sheet.extra_cells, sheet.extra_fmts, sheet.matrix)
+        # summary / region-ranking：用绑定门店自身指标替代全国区域块，防止泄露其他门店或全国汇总
+        data = _store_view(conn, date) if not st_scope["unbound"] else {"stores": []}
+        bound = [_fmt_store(s) for s in data["stores"] if _matches_store_scope(s, st_scope)]
+        new_blocks = []
+        for b in sheet.blocks:
+            key = b.key
+            ind_k = _HOME_TO_IND.get(key, key)
+            b_rows = []
+            for st in bound:
+                if key == "spare":
+                    sp = st["spare"]
+                    b_rows.append([st["name"], 1 if sp["rate"] is not None else 0, 1 if sp["ok"] else 0, sp["rate"], sp["rank"]])
+                elif ind_k in st["ind"]:
+                    c = st["ind"][ind_k]
+                    col2 = (c["den"] - c["num"]) if ind_k == "task" else c["num"]
+                    b_rows.append([st["name"], c["den"], col2, c["rate"], c["rank"]])
+            headers = list(b.headers)
+            if headers:
+                headers[0] = "门店"
+            new_blocks.append(replace(b, headers=headers, rows=b_rows, total=None))
+        return Sheet(sheet.slug, sheet.name, new_blocks, sheet.extra_cells, sheet.extra_fmts, sheet.matrix)
+
+    def _filter_weekly_for_store(model: dict[str, Any], st_scope: dict[str, Any]) -> dict[str, Any]:
+        """门店角色周报视图：仅保留绑定门店所属区域或空态，移除全国及其他区域数据。"""
+        allowed_regs = {_norm_region_val(r) for r in (st_scope.get("regions") or ())} if not st_scope["unbound"] else set()
+
+        def _keep_reg(reg: Any) -> bool:
+            return bool(allowed_regs and _norm_region_val(reg) in allowed_regs)
+
+        m = json.loads(json.dumps(model, ensure_ascii=False))
+        op = m.get("operation") or {}
+        if isinstance(op.get("months"), dict) and isinstance(op["months"].get("rows"), list):
+            op["months"]["rows"] = [r for r in op["months"]["rows"] if _keep_reg(r.get("region"))]
+        if isinstance(op.get("quarter"), dict) and isinstance(op["quarter"].get("rows"), list):
+            op["quarter"]["rows"] = [r for r in op["quarter"]["rows"] if _keep_reg(r.get("region"))]
+        ind = m.get("indicators") or {}
+        if isinstance(ind.get("metrics"), list):
+            for metric in ind["metrics"]:
+                if isinstance(metric.get("cells"), list):
+                    metric["cells"] = [c for c in metric["cells"] if _keep_reg(c.get("region"))]
+            if not any(metric.get("cells") for metric in ind["metrics"]):
+                ind["status"] = "empty"
+        if isinstance(m.get("commentary"), dict):
+            m["commentary"] = {k: v for k, v in m["commentary"].items() if _keep_reg(k)}
+        return m
 
     HOME_ORDER = ["task", "first", "second", "new", "renewal", "spare"]   # 首页列顺序：招揽、首保、二保、新保、续保、备库率
     HOME_SUB = {"task": ("应招揽", "已招揽"), "first": ("应保", "实绩"), "second": ("应保", "实绩"), "new": ("新车交付", "已投保"),
@@ -419,10 +1000,32 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return out
 
     def dataset_query(conn, ds: Dataset, date: str, q: str, region: str, store: str, sort: str, desc: bool,
-                      origin: str = "", scope=None, decision: str = "", in_scope_only: bool = False) -> tuple[str, list]:
+                      origin: str = "", scope=None, decision: str = "", in_scope_only: bool = False,
+                      store_scope: dict[str, Any] | None = None) -> tuple[str, list]:
         where, args = ["snapshot_date=?"], [date]
         if in_scope_only and ds.has_region:
             where.append("in_scope=1")
+        if store_scope is not None:
+            if store_scope["unbound"] or (not store_scope["codes"] and not store_scope["names"]):
+                where.append("0")
+            elif ds.key == "stock":
+                sparts_s: list[str] = []
+                if store_scope["codes"]:
+                    sparts_s.append(f"(trim(COALESCE(store_code,''))<>'' AND lower(trim(store_code)) IN ({','.join('?' * len(store_scope['codes']))}))")
+                    args.extend(sorted(store_scope["codes"]))
+                if store_scope["names"]:
+                    sparts_s.append(f"lower(trim(COALESCE(store_name,''))) IN ({','.join('?' * len(store_scope['names']))})")
+                    args.extend(sorted(store_scope["names"]))
+                where.append("(" + " OR ".join(sparts_s) + ")" if sparts_s else "0")
+            else:
+                sparts_s = []
+                if ds.store_code_col and store_scope["codes"]:
+                    sparts_s.append(f"lower(trim(COALESCE({ds.store_code_col},''))) IN ({','.join('?' * len(store_scope['codes']))})")
+                    args.extend(sorted(store_scope["codes"]))
+                if ds.store_name_col and store_scope["names"]:
+                    sparts_s.append(f"lower(trim(COALESCE({ds.store_name_col},''))) IN ({','.join('?' * len(store_scope['names']))})")
+                    args.extend(sorted(store_scope["names"]))
+                where.append("(" + " OR ".join(sparts_s) + ")" if sparts_s else "0")
         ind = next((i for i in ex_mod.INDICATORS.values() if i.ds_key == ds.key), None)
         if decision and ind:   # done 已完成 / todo 未完成 / exempt 已修正 / excluded 已剔除
             clause = ex_mod.completion_where(ind, decision)
@@ -510,15 +1113,27 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @app.get("/", response_class=HTMLResponse)
     def index(request: Request, date: str | None = None, sort: str = "", region: str = "", conn=Depends(get_conn), user=Depends(login_required)):
         ctx = common(conn, request, date, user)
+        st_scope = _store_scope(conn, user)
         sheet, computed_at, _ = load_sheet(conn, ctx["date"], "summary", None)
-        home = home_table(sheet, sort, region)
+        if st_scope is not None:
+            home = _store_home_table(conn, ctx["date"], st_scope, sort)
+            reg_opts = st_scope["regions"]
+            quality = {}
+            counts = {}
+            for d in DATASETS:
+                sf, sa = dataset_query(conn, d, ctx["date"], "", "", "", "row_no", False, store_scope=st_scope)
+                counts[d.key] = conn.execute("SELECT COUNT(*)" + sf.split(" ORDER BY")[0], sa).fetchone()[0]
+        else:
+            home = home_table(sheet, sort, region)
+            reg_opts = regions(conn)
+            quality = quality_report(conn, ctx["date"]) if not user.is_user else {}
+            counts = json.loads(ctx["snap"]["row_counts"] or "{}")
         kpis = []
-        quality = quality_report(conn, ctx["date"])
-        return _TPL.TemplateResponse(request, "index.html", {**ctx, "region": region, "regions": regions(conn), "kpis": kpis, "spare_threshold": float(get_meta(conn, "spare_threshold", "0.8") or 0.8), "home": home, "indicator_cn": ex_mod.INDICATORS, "computed_at": computed_at,
+        return _TPL.TemplateResponse(request, "index.html", {**ctx, "region": region, "regions": reg_opts, "kpis": kpis, "spare_threshold": float(get_meta(conn, "spare_threshold", "0.8") or 0.8), "home": home, "indicator_cn": ex_mod.INDICATORS, "computed_at": computed_at,
                                                              "quality": quality, "authorized": user.full_detail,
                                                              "rule_ds_titles": {d.key: d.title for d in DATASETS},
                                                              "rule_col_labels": {d.key: dict(d.columns) for d in DATASETS},
-                                                             "counts": json.loads(ctx["snap"]["row_counts"] or "{}")})
+                                                             "counts": counts})
 
     @app.get("/tables/{slug}", response_class=HTMLResponse)
     def table_page(slug: str, request: Request, date: str | None = None, region: str = "", q: str = "",
@@ -529,15 +1144,22 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         if slug not in TABLE_TITLES:
             raise HTTPException(404, "没有这张表")
         ctx = common(conn, request, date, user)
+        st_scope = _store_scope(conn, user)
         sheet, computed_at, mode = load_sheet(conn, ctx["date"], CALC_SLUG.get(slug, slug), mode)
+        if st_scope is not None:
+            sheet = _filter_sheet_for_store(conn, ctx["date"], sheet, st_scope)
+            reg_opts = st_scope["regions"]
+        else:
+            reg_opts = regions(conn)
         if slug == "summary":
+            home_data = _store_home_table(conn, ctx["date"], st_scope, sort) if st_scope is not None else home_table(sheet, sort, region)
             return _TPL.TemplateResponse(request, "summary.html", {**ctx, "slug": slug, "title": TABLE_TITLES[slug][0],
-                                         "desc": TABLE_TITLES[slug][1], "computed_at": computed_at, "home": home_table(sheet, sort, region),
-                                         "region": region, "regions": regions(conn), "base_url": "/tables/summary", "region_mode": mode,
+                                         "desc": TABLE_TITLES[slug][1], "computed_at": computed_at, "home": home_data,
+                                         "region": region, "regions": reg_opts, "base_url": "/tables/summary", "region_mode": mode,
                                          "spare_threshold": float(get_meta(conn, "spare_threshold", "0.8") or 0.8),
                                          "export_url": f"/export/tables/summary.xlsx?date={ctx['date']}"})
         base = {"slug": slug, "title": TABLE_TITLES[slug][0], "desc": TABLE_TITLES[slug][1], "region": region, "q": q,
-                "regions": regions(conn), "computed_at": computed_at, "region_mode": mode,
+                "regions": reg_opts, "computed_at": computed_at, "region_mode": mode,
                 "export_url": f"/export/tables-view/{slug}.xlsx?" + urlencode({k: v for k, v in {"date": ctx["date"], "region": region, "q": q}.items() if v})}
         if slug == "spare-parts":
             m = sheet.matrix or {}
@@ -548,7 +1170,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             for r in rows:
                 cells.append({**r, "rate_t": fmt_value(r["rate"], "0%"), "ok": r["rate"] is not None and r["rate"] >= m["threshold"]})
             return _TPL.TemplateResponse(request, "spare.html", {**ctx, **base, "m": m, "rows": cells})
-        blocks = render_blocks(sheet, region, q, store_regions(conn))
+        blocks = render_blocks(sheet, "" if st_scope is not None else region, q, store_regions(conn))
         return _TPL.TemplateResponse(request, "table.html", {**ctx, **base, "blocks": blocks})
 
     def _store_view(conn, date: str) -> dict:
@@ -567,8 +1189,10 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def stores_page(request: Request, date: str | None = None, region: str = "", q: str = "", sort: str = "region",
                     conn=Depends(get_conn), user=Depends(login_required)):
         ctx = common(conn, request, date, user)
+        st_scope = _store_scope(conn, user)
         data = _store_view(conn, ctx["date"])
-        rows = [_fmt_store(s) for s in data["stores"]
+        pool = [s for s in data["stores"] if _matches_store_scope(s, st_scope)] if st_scope is not None else data["stores"]
+        rows = [_fmt_store(s) for s in pool
                 if (not region or (s["region"] or "").casefold() == region.casefold())
                 and (not q or q.casefold() in (s["name"] or "").casefold() or q.casefold() in (s["code"] or "").casefold())]
         if sort in si_mod.ORDER:
@@ -576,9 +1200,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         elif sort == "spare":
             rows.sort(key=lambda s: (s["spare"]["rank"] is None, s["spare"]["rank"] or 0, s["name"] or ""))
         return _TPL.TemplateResponse(request, "stores.html", {
-            **ctx, "rows": rows, "region": region, "q": q, "sort": sort, "regions": regions(conn), "heads": si_mod.HEADS,
-            "order": si_mod.ORDER, "titles": {k: i.title for k, i in ex_mod.INDICATORS.items()}, "threshold": data["threshold"],
-            "n_all": len(data["stores"])})
+            **ctx, "rows": rows, "region": region, "q": q, "sort": sort,
+            "regions": st_scope["regions"] if st_scope is not None else regions(conn),
+            "heads": si_mod.HEADS, "order": si_mod.ORDER,
+            "titles": {k: i.title for k, i in ex_mod.INDICATORS.items()}, "threshold": data["threshold"],
+            "n_all": len(pool)})
 
     @app.get("/stores/{code}", response_class=HTMLResponse)
     def store_detail(code: str, request: Request, date: str | None = None, conn=Depends(get_conn), user=Depends(login_required)):
@@ -587,6 +1213,9 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         raw_code = str(code or "").strip().upper()
         sg_detail = entity_links_mod.lookup_store_detail(raw_code, host_header=host)
         canon_code = str(sg_detail.get("code") or raw_code).strip().upper()
+
+        if user.is_store and not user.can_read_store(raw_code, conn=conn, host_header=host):
+            raise HTTPException(403, "门店账号仅可查看已绑定门店的数据")
 
         st = None
         if ctx["date"]:
@@ -647,23 +1276,24 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             }
 
         apps = []
-        app_lookup_store = st["name"] if st["name"] != st["code"] else ""
-        ex_rows = ex_mod.list_exemptions(conn, store=app_lookup_store, limit=200) if app_lookup_store else []
-        if not ex_rows and st["code"]:
-            ex_rows = [
-                dict(r)
-                for r in conn.execute(
-                    "SELECT * FROM exemptions WHERE upper(trim(COALESCE(store_code,'')))=? ORDER BY id DESC LIMIT 200",
-                    (st["code"],),
-                )
-            ]
-        for r in ex_rows:
-            if r["status"] in ("withdrawn",):
-                continue
-            r = mask_exemption_row(r)
-            r["vin_show"] = r["vin"]
-            r["ind_cn"] = "整车（所有指标）" if r["indicator"] == ex_mod.EXCLUDE_ALL else ex_mod.INDICATORS[r["indicator"]].title
-            apps.append(r)
+        if not user.is_user:
+            app_lookup_store = st["name"] if st["name"] != st["code"] else ""
+            ex_rows = ex_mod.list_exemptions(conn, store=app_lookup_store, limit=200) if app_lookup_store else []
+            if not ex_rows and st["code"]:
+                ex_rows = [
+                    dict(r)
+                    for r in conn.execute(
+                        "SELECT * FROM exemptions WHERE upper(trim(COALESCE(store_code,'')))=? ORDER BY id DESC LIMIT 200",
+                        (st["code"],),
+                    )
+                ]
+            for r in ex_rows:
+                if r["status"] in ("withdrawn",):
+                    continue
+                r = mask_exemption_row(r)
+                r["vin_show"] = r["vin"]
+                r["ind_cn"] = "整车（所有指标）" if r["indicator"] == ex_mod.EXCLUDE_ALL else ex_mod.INDICATORS[r["indicator"]].title
+                apps.append(r)
 
         store_cross_links = entity_links_mod.build_store_cross_links(
             st["code"],
@@ -673,7 +1303,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         entity_ctx = entity_links_mod.build_template_helpers(
             request,
             vins=[a.get("vin_show") for a in apps],
-            enabled=True,
+            enabled=not user.is_user,
             conn=conn,
             date=ctx["date"],
         )
@@ -691,10 +1321,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         if not ds:
             raise HTTPException(404, "没有这个数据集")
         ctx = common(conn, request, date, user)
+        st_scope = _store_scope(conn, user)
         authorized = user.full_detail
         size = max(10, min(size, 500))
         scope = ex_mod.scope_for(conn, user)   # 督导：只用于「能对哪些行申请」，不限制可见范围
-        sql_from, args = dataset_query(conn, ds, ctx["date"], q, region, store, sort, dir == "desc", origin, None, decision, bool(scope_only))
+        sql_from, args = dataset_query(conn, ds, ctx["date"], q, region, store, sort, dir == "desc", origin, None, decision, bool(scope_only), store_scope=st_scope)
         total = conn.execute("SELECT COUNT(*)" + sql_from.split(" ORDER BY")[0], args).fetchone()[0]
         pages = max(1, math.ceil(total / size))
         page = max(1, min(page, pages))
@@ -711,32 +1342,37 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     str(r.get(ds.store_name_col) or "").casefold() in names
         else:
             for r in rows:
-                r["_mine"] = True
+                r["_mine"] = not user.is_store and user.can_request
         st = ex_mod.status_map(conn, ind.key, [ex_mod.vin_key(r.get("vin")) for r in rows]) if ind else {}
         for r in rows:
             r["_req"] = st.get(ex_mod.vin_key(r.get("vin")))
-        reg_sql, reg_args = "", []
-        if region and ds.has_region:   # 门店下拉随区域联动
-            reg_sql, reg_args = (" AND region=?", [region])
-        if ds.key == "stock":
-            stores_list = stock_store_options(conn, ctx["date"], region)
-        elif ds.store_name_col:
-            resolver = stores_mod.build_store_resolver(conn)
-            opts: set[str] = set()
-            sc_sel = ds.store_code_col if ds.store_code_col else "NULL"
-            for r_opt in conn.execute(
-                f"SELECT DISTINCT {sc_sel} AS c, {ds.store_name_col} AS n FROM {ds.table} "
-                f"WHERE snapshot_date=? AND {ds.store_name_col} IS NOT NULL{reg_sql}",
-                (ctx["date"], *reg_args),
-            ):
-                if r_opt["n"]:
-                    opts.add(r_opt["n"])
-                st_opt = resolver(r_opt["c"], r_opt["n"], allow_name_fallback=True)
-                if st_opt is not None and st_opt.get("name"):
-                    opts.add(st_opt["name"])
-            stores_list = sorted(opts)
+        if st_scope is not None:
+            stores_list = list(st_scope["display_names"])
+            reg_opts = list(st_scope["regions"])
         else:
-            stores_list = []
+            reg_sql, reg_args = "", []
+            if region and ds.has_region:   # 门店下拉随区域联动
+                reg_sql, reg_args = (" AND region=?", [region])
+            if ds.key == "stock":
+                stores_list = stock_store_options(conn, ctx["date"], region)
+            elif ds.store_name_col:
+                resolver = stores_mod.build_store_resolver(conn)
+                opts: set[str] = set()
+                sc_sel = ds.store_code_col if ds.store_code_col else "NULL"
+                for r_opt in conn.execute(
+                    f"SELECT DISTINCT {sc_sel} AS c, {ds.store_name_col} AS n FROM {ds.table} "
+                    f"WHERE snapshot_date=? AND {ds.store_name_col} IS NOT NULL{reg_sql}",
+                    (ctx["date"], *reg_args),
+                ):
+                    if r_opt["n"]:
+                        opts.add(r_opt["n"])
+                    st_opt = resolver(r_opt["c"], r_opt["n"], allow_name_fallback=True)
+                    if st_opt is not None and st_opt.get("name"):
+                        opts.add(st_opt["name"])
+                stores_list = sorted(opts)
+            else:
+                stores_list = []
+            reg_opts = regions(conn)
         params = {"date": ctx["date"], "q": q, "region": region, "store": store, "origin": origin, "size": size,
                   "decision": decision, "scope_only": scope_only or ""}
 
@@ -763,7 +1399,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             "my_rows": [mask_exemption_row(x) for x in ex_mod.list_exemptions(conn, requester=user.username, indicator=ind.key, region=region, store=store, limit=100)] if (ind and user.can_request) else [],
             "status_cn": ex_mod.STATUS_CN, "kind_cn": ex_mod.KIND_CN,
             "decision": decision, "scope_only": scope_only, "stores_list": stores_list, "filters_on": any([q, region, store, origin, decision, scope_only]),
-            "regions": regions(conn), "authorized": authorized, "ind": ind, "can_request": bool(ind and user.can_request),
+            "regions": reg_opts, "authorized": authorized, "ind": ind, "can_request": bool(ind and user.can_request),
             "categories": ex_mod.CATEGORIES, "scoped": scope is not None, "scope_n": scope.get("store_count", len(scope["names"])) if scope is not None else None, "ex_note": ex_mod.EXEMPTION_NOTE, "EXPLAIN": ex_mod.EXPLAIN,
             "export_url": "/export/data/%s.xlsx?%s" % (ds.key, urlencode({k: v for k, v in params.items() if v not in ("", None)}))})
         return resp
@@ -772,12 +1408,15 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @app.get("/export/tables/{slug}.xlsx")
     def export_table(slug: str, date: str | None = None, mode: str | None = None, conn=Depends(get_conn), user=Depends(login_required)):
         date = pick_date(conn, date)
+        st_scope = _store_scope(conn, user)
         if slug == "all":
-            sheets = [replace(load_sheet(conn, date, s, mode)[0], name=EXPORT_NAMES[s]) for s in EXPORT_NAMES]
+            raw_sheets = [replace(load_sheet(conn, date, s, mode)[0], name=EXPORT_NAMES[s]) for s in EXPORT_NAMES]
+            sheets = [_filter_sheet_for_store(conn, date, sh, st_scope) for sh in raw_sheets] if st_scope is not None else raw_sheets
             name = f"区域各指标情况一览_{date}.xlsx"
         elif slug in TABLE_TITLES or slug in LEGACY_PAGES or slug in EXPORT_NAMES:
             slug = CALC_SLUG.get(LEGACY_PAGES.get(slug, slug), LEGACY_PAGES.get(slug, slug))
-            sheets = [load_sheet(conn, date, slug, mode)[0]]
+            sh = load_sheet(conn, date, slug, mode)[0]
+            sheets = [_filter_sheet_for_store(conn, date, sh, st_scope)] if st_scope is not None else [sh]
             name = f"{EXPORT_NAMES[slug]}_{date}.xlsx"
         else:
             raise HTTPException(404)
@@ -791,8 +1430,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         if not ds:
             raise HTTPException(404)
         date = pick_date(conn, date)
-        authorized = user.full_detail
-        sql_from, args = dataset_query(conn, ds, date, q, region, store, "row_no", False, origin, None, decision, bool(scope_only))
+        st_scope = _store_scope(conn, user)
+        sql_from, args = dataset_query(conn, ds, date, q, region, store, "row_no", False, origin, None, decision, bool(scope_only), store_scope=st_scope)
         cols = labels_for(ds)
         rows = (mask_row(ds, dict(r), True) for r in conn.execute(
             "SELECT " + ",".join(c for c, _ in cols) + sql_from + " LIMIT 200000", args))
@@ -825,7 +1464,10 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         if slug not in calc.SLUG_ORDER:   # 含旧键 region-ranking / direct-ranking
             raise HTTPException(404)
         date = pick_date(conn, date)
+        st_scope = _store_scope(conn, user)
         sheet, computed_at, mode = load_sheet(conn, date, slug, mode)
+        if st_scope is not None:
+            sheet = _filter_sheet_for_store(conn, date, sheet, st_scope)
         d = sheet.to_dict()
         d.pop("cells", None)
         if d.get("matrix"):
@@ -834,9 +1476,13 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.get("/api/stores")
     def api_stores(conn=Depends(get_conn), user=Depends(login_required)):
-        return [dict(r) for r in conn.execute(
+        st_scope = _store_scope(conn, user)
+        all_rows = [dict(r) for r in conn.execute(
             "SELECT code,name,region,province,city,district,seq,direct_order,active,source,in_bitable,updated_at "
             "FROM stores ORDER BY seq")]
+        if st_scope is not None:
+            return [r for r in all_rows if _matches_store_scope(r, st_scope)]
+        return all_rows
 
     @app.get("/api/quality")
     def api_quality(date: str | None = None, conn=Depends(get_conn), user=Depends(login_required)):
@@ -850,8 +1496,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         if not ds:
             raise HTTPException(404)
         date = pick_date(conn, date)
-        authorized = user.full_detail
-        sql_from, args = dataset_query(conn, ds, date, q, region, store, sort, dir == "desc", origin, None, decision, bool(scope_only))
+        st_scope = _store_scope(conn, user)
+        sql_from, args = dataset_query(conn, ds, date, q, region, store, sort, dir == "desc", origin, None, decision, bool(scope_only), store_scope=st_scope)
         total = conn.execute("SELECT COUNT(*)" + sql_from.split(" ORDER BY")[0], args).fetchone()[0]
         cols = labels_for(ds)
         page = max(1, page)
@@ -1001,174 +1647,37 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         resp.delete_cookie(service.SESSION_COOKIE, path="/")
         return resp
 
-    # ---- 管理员：用户
-    @app.get("/admin/users", response_class=HTMLResponse)
-    def admin_users(request: Request, msg: str = "", err: str = "", region: str = "", conn=Depends(get_conn), user=Depends(account_admin_required)):
-        if backend.name == "oidc":      # 打开页面时自动从统一登录补齐账号（节流 60 秒；Casdoor 不可达时静默跳过）
-            sso_sync.maybe_sync(conn_factory, account_bridge(), backend, min_interval=60)
-        users = [dict(r) for r in conn.execute(
-            "SELECT id,username,display_name,role,full_detail,disabled,auth_source,created_at,last_login,failed_count,locked_until,supervisor_name,global_admin FROM users ORDER BY id")]
-        for u in users:
-            u["locked"] = u["locked_until"] > time.time()
-            if u["role"] == "supervisor":   # 可申请的门店：只按多维表格「督导」字段（督导手机号 = 账号名，或督导姓名）匹配
-                sr = ex_mod.supervisor_stores(conn, u["username"], u["supervisor_name"] or "")
-                u["scope_n"], u["scope_regions"] = len(sr), "、".join(sorted({r["region"] for r in sr if r["region"]}))
-                u["_regions"] = {r["region"] for r in sr}
-        if region:   # 区域筛选：只看在该区域有门店的督导
-            users = [u for u in users if region in (u.get("_regions") or set())]
-        return page(request, "admin_users.html", conn, user, region=region, regions=regions(conn), users=users, msg=msg, err=err,
-                    manages=backend.manages_users, backend_name=backend.name, hub_accounts_url=os.getenv("MHERO_HUB_URL", "").rstrip("/") + "/admin/accounts" if os.getenv("MHERO_HUB_URL") else "",
-                    audit=[dict(r) for r in conn.execute("SELECT * FROM audit_log ORDER BY id DESC LIMIT 20")])
+    # ---- 管理员：本地用户管理已停用，统一迁入黄页「权限管理中心」
+    _LOCAL_USER_MGMT_RETIRED = "本地用户管理已停用，请前往黄页「权限管理中心」统一维护"
 
-    def account_bridge():
-        """统一账号服务（Casdoor 管理 API）；未配置返回 None。测试可通过 app.state.account_bridge 注入。"""
-        if getattr(app.state, "account_bridge", None) is not None:
-            return app.state.account_bridge
-        if not hasattr(app.state, "_bridge_cache"):
-            br = None
-            try:
-                from mhero_auth.accounts import AccountService
-                from mhero_auth.casdoor_admin import CasdoorAdmin
-                cl = CasdoorAdmin.from_env()
-                if cl is not None:
-                    br = AccountService(cl, audit_path=os.getenv("MHERO_ACCOUNTS_AUDIT_LOG", ""), revoke_path=os.getenv("MHERO_AUTH_REVOKE_FILE", ""))
-            except Exception:  # noqa: BLE001
-                br = None
-            app.state._bridge_cache = br
-        return app.state._bridge_cache
+    @app.get("/admin/users")
+    def admin_users_redirect(request: Request, user=Depends(login_required)):
+        return RedirectResponse(_hub_accounts_url(request), status_code=302)
 
-    @app.post("/admin/users/sync-sso")
-    def admin_users_sync_sso(csrf: str = Form(""), conn=Depends(get_conn), user=Depends(account_admin_required)):
-        """「从 SSO 同步」：把统一登录里能进入本系统的账号全部补进用户列表（默认不分配门店），已有账号同步显示名 / 身份。"""
-        check_csrf(user, csrf)
-        if backend.name != "oidc":
-            return _back("/admin/users", err="当前不是单点登录模式，无需同步")
-        br = account_bridge()
-        if br is None:
-            return _back("/admin/users", err="账号服务未配置，无法同步统一账号")
-        try:
-            snap = br.snapshot()
-        except Exception as exc:  # noqa: BLE001
-            return _back("/admin/users", err=f"读取统一登录账号失败：{str(exc)[:120]}")
-        try:
-            st = sso_sync.sync_users(conn, snap, backend, actor=user.username)
-        except Exception as exc:  # noqa: BLE001
-            return _back("/admin/users", err=f"同步统一账号失败：{str(exc)[:120]}")
-        msg = (f"已同步统一账号：共 {st['casdoor']} 个，可进入本系统 {st['eligible']} 个；"
-               f"新增 {len(st['created'])} 个{('（' + '、'.join(st['created']) + '）') if st['created'] else ''}，"
-               f"更新 {len(st['updated'])} 个，停用 {len(st['disabled'])} 个")
-        if st["case_conflicts"]:
-            msg += f"；{len(st['case_conflicts'])} 个账号与本地账号只差大小写，未合并（{'、'.join(st['case_conflicts'])}）"
-        if st["local_without_access"]:
-            msg += f"；另有 {len(st['local_without_access'])} 个本地账号在统一登录里已无本系统权限（未删除，登录会被拒）"
-        return _back("/admin/users", msg=msg)
+    @app.get("/admin/users/{subpath:path}")
+    def admin_users_subpath_redirect(subpath: str, request: Request, user=Depends(login_required)):
+        return RedirectResponse(_hub_accounts_url(request), status_code=302)
 
-    def _sso_sync_loop():
-        """后台定时同步（默认每小时；REPORTDB_SSO_SYNC_INTERVAL=0 关闭），保证新建账号无需管理员操作也会出现在用户列表。"""
-        try:
-            interval = float(os.getenv("REPORTDB_SSO_SYNC_INTERVAL", "3600") or 0)
-        except ValueError:
-            interval = 3600.0
-        if interval <= 0:
-            return
-        time.sleep(min(30.0, interval))
-        while True:
-            try:
-                sso_sync.maybe_sync(conn_factory, account_bridge(), backend, min_interval=0)
-            except Exception:  # noqa: BLE001
-                pass
-            time.sleep(interval)
-
-    if backend.name == "oidc":
-        import threading as _th
-        _th.Thread(target=_sso_sync_loop, name="reportdb-sso-sync", daemon=True).start()
+    @app.api_route("/admin/users", methods=["POST", "PUT", "PATCH", "DELETE"])
+    @app.api_route("/admin/users/{subpath:path}", methods=["POST", "PUT", "PATCH", "DELETE"])
+    def admin_users_write_retired(subpath: str = "", user=Depends(login_required)):
+        raise HTTPException(403, _LOCAL_USER_MGMT_RETIRED)
 
     @app.post("/admin/preview/{uid}/start")
-    def preview_start(uid: int, csrf: str = Form(""), conn=Depends(get_conn), user=Depends(admin_required)):
-        check_csrf(user, csrf)
-        t = conn.execute("SELECT id,username,display_name FROM users WHERE id=? AND role='supervisor' AND disabled=0", (uid,)).fetchone()
-        if not t:
-            return _back("/admin/users", err="只能预览已启用的督导账号")
-        service.audit(conn, user.username, "preview.start", t["username"])
-        resp = RedirectResponse("/", status_code=303)
-        resp.set_cookie(PREVIEW_COOKIE, str(uid), httponly=True, samesite="lax", max_age=4 * 3600, path="/")
-        return resp
+    def preview_start(uid: int, user=Depends(login_required)):
+        raise HTTPException(403, _LOCAL_USER_MGMT_RETIRED)
 
     @app.post("/admin/preview/exit")
     def preview_exit(request: Request, csrf: str = Form(""), conn=Depends(get_conn), user=Depends(login_required)):
         check_csrf(user, csrf)
         if user.preview_admin:
             service.audit(conn, user.preview_admin, "preview.exit", user.username)
-        resp = RedirectResponse("/admin/users", status_code=303)
+        resp = RedirectResponse("/", status_code=303)
         resp.delete_cookie(PREVIEW_COOKIE, path="/")
         return resp
 
     def _back(path, **q):
         return RedirectResponse(path + ("&" if "?" in path else "?") + urlencode(q), status_code=303)
-
-    @app.post("/admin/users/create")
-    def admin_user_create(username: str = Form(""), password: str = Form(""), role: str = Form("viewer"),
-                          full_detail: str = Form(""), supervisor_name: str = Form(""), csrf: str = Form(""), conn=Depends(get_conn), user=Depends(account_admin_required)):
-        check_csrf(user, csrf)
-        if not backend.manages_users:
-            raise HTTPException(400, "当前为单点登录，请在统一账号管理页面维护用户")
-        try:
-            service.create_user(conn, username, password, role=role, full_detail=bool(full_detail), created_by=user.username,
-                                supervisor_name=supervisor_name.strip(), display_name=supervisor_name.strip())
-        except AuthError as exc:
-            return _back("/admin/users", err=str(exc))
-        return _back("/admin/users", msg=f"已创建用户 {username}")
-
-    @app.post("/admin/users/{uid}/update")
-    def admin_user_update(uid: int, role: str = Form(""), full_detail: str = Form(""), disabled: str = Form(""),
-                          action: str = Form("save"), csrf: str = Form(""), conn=Depends(get_conn), user=Depends(account_admin_required)):
-        check_csrf(user, csrf)
-        if backend.name == "oidc" and action != "unlock":
-            return _back("/admin/users", err="身份、系统角色和停用都在黄页「账号管理」里统一设置（只限全局超级管理员）")
-        try:
-            tgt = conn.execute("SELECT username,role,disabled FROM users WHERE id=?", (uid,)).fetchone()
-            if backend.name == "oidc" and tgt and action in ("toggle", "save") and (action == "toggle" or (role and role != tgt["role"])):
-                # 单点登录下，身份（管理员/督导）和停用以 Casdoor 为准：先改 Casdoor（含「不能给自己降权 / 不能动最后一名管理员」校验），再同步本地
-                br = account_bridge()
-                if br is None:
-                    raise AuthError("账号服务未配置，请到首页「账号管理」修改身份 / 停用", 400)
-                from mhero_auth.accounts import AccountError as _AE
-                try:
-                    if action == "toggle":
-                        br.set_disabled(user.username, tgt["username"], not tgt["disabled"])
-                    else:
-                        if role not in ("admin", "supervisor"):
-                            raise AuthError("单点登录下身份只能是 管理员 或 督导", 400)
-                        br.set_level(user.username, tgt["username"], role)
-                except _AE as exc:
-                    raise AuthError(str(exc), 400)
-            if action == "toggle":
-                row = conn.execute("SELECT disabled FROM users WHERE id=?", (uid,)).fetchone()
-                if uid == user.id:
-                    raise AuthError("不能停用自己", 400)
-                service.update_user(conn, uid, user.username, disabled=not (row and row["disabled"]))
-            elif action == "unlock":
-                with conn:
-                    conn.execute("UPDATE users SET failed_count=0, locked_until=0 WHERE id=?", (uid,))
-            else:
-                if uid == user.id and role and role != "admin":
-                    raise AuthError("不能降级自己", 400)
-                service.update_user(conn, uid, user.username, role=role or None, full_detail=bool(full_detail))
-        except AuthError as exc:
-            return _back("/admin/users", err=str(exc))
-        return _back("/admin/users", msg="已更新")
-
-    @app.post("/admin/users/{uid}/password")
-    def admin_user_password(uid: int, password: str = Form(""), csrf: str = Form(""), conn=Depends(get_conn), user=Depends(account_admin_required)):
-        check_csrf(user, csrf)
-        row = conn.execute("SELECT username FROM users WHERE id=?", (uid,)).fetchone()
-        if not row:
-            raise HTTPException(404)
-        try:
-            service.set_password(conn, row["username"], password, user.username)
-        except AuthError as exc:
-            return _back("/admin/users", err=str(exc))
-        return _back("/admin/users", msg=f"已重置 {row['username']} 的密码，其旧会话已失效")
 
     # ------------------------------------------------------------------ 设置：常备件名单（管理员）
     def latest_snapshot(conn):
@@ -1245,6 +1754,28 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(403, "只有督导/管理员可以申请修正结果 / 剔除")
         return p
 
+    def exemption_mine_required(p: Principal = Depends(login_required)) -> Principal:
+        """查看申请列表：管理员/督导看本人申请；门店只读看已绑定门店申请。"""
+        if p.can_request or p.is_store:
+            return p
+        raise HTTPException(403, "无权查看申请记录")
+
+    def _scope_filter_options(conn, scope: dict[str, Any] | None, region: str = "") -> tuple[list[str], list[str]]:
+        """督导在申请页的区域/门店下拉严格限定为本人所辖区域与门店。"""
+        if scope is None:
+            return regions(conn), stores_of(conn, region)
+        reg_list = list(scope.get("region_list") or [])
+        store_rows = list(scope.get("store_rows") or [])
+        if region:
+            rn = _norm_region_val(region)
+            store_names = sorted({
+                s["name"] for s in store_rows
+                if isinstance(s, dict) and s.get("name") and _norm_region_val(s.get("region")) == rn
+            })
+        else:
+            store_names = list(scope.get("store_list") or [])
+        return reg_list, store_names
+
     @app.get("/exemptions/new", response_class=HTMLResponse)
     def exemption_new(request: Request, indicator: str = "first_service", kind: str = "exempt", date: str | None = None,
                       q: str = "", store: str = "", region: str = "", msg: str = "", err: str = "", row: str = "", ok: str = "", conn=Depends(get_conn), user=Depends(requester_required)):
@@ -1273,8 +1804,9 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             conn=conn,
             date=ctx["date"],
         )
+        reg_opts, store_opts = _scope_filter_options(conn, scope, region)
         return _TPL.TemplateResponse(request, "exemption_new.html", {
-            **ctx, **entity_ctx, "has_owner_col": entity_links_mod.cols_have_owner_link_col(cols), "region": region, "regions": regions(conn), "stores_list": stores_of(conn, region), "my_rows": mine, "req_kind": "exempt", "status_cn": ex_mod.STATUS_CN, "indicator": indicator, "kind": "exempt", "kind_cn": ex_mod.KIND_CN, "inds": ex_mod.INDICATORS, "ind": ex_mod.INDICATORS[indicator], "cands": cands, "q": q,
+            **ctx, **entity_ctx, "has_owner_col": entity_links_mod.cols_have_owner_link_col(cols), "region": region, "regions": reg_opts, "stores_list": store_opts, "my_rows": mine, "req_kind": "exempt", "status_cn": ex_mod.STATUS_CN, "indicator": indicator, "kind": "exempt", "kind_cn": ex_mod.KIND_CN, "inds": ex_mod.INDICATORS, "ind": ex_mod.INDICATORS[indicator], "cands": cands, "q": q,
             "store": store, "categories": ex_mod.CATEGORIES, "msg": msg, "err": err, "scoped": scope is not None,
             "scope_n": scope.get("store_count", len(scope["names"])) if scope is not None else None, "ex_note": ex_mod.EXEMPTION_NOTE, "EXPLAIN": ex_mod.EXPLAIN, "cols": cols,
             "back_url": "/exemptions/new?" + urlencode({k: v for k, v in dict(indicator=indicator, date=ctx["date"], region=region, store=store, q=q).items() if v}),
@@ -1297,8 +1829,9 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             conn=conn,
             date=ctx["date"],
         )
+        reg_opts, store_opts = _scope_filter_options(conn, scope, region)
         return _TPL.TemplateResponse(request, "exclusion_new.html", {
-            **ctx, **entity_ctx, "region": region, "regions": regions(conn), "stores_list": stores_of(conn, region), "my_rows": mine, "req_kind": "exclude",
+            **ctx, **entity_ctx, "region": region, "regions": reg_opts, "stores_list": store_opts, "my_rows": mine, "req_kind": "exclude",
             "status_cn": ex_mod.STATUS_CN, "kind_cn": ex_mod.KIND_CN, "inds": ex_mod.INDICATORS, "cands": cands, "q": q, "store": store,
             "msg": msg, "err": err, "scoped": scope is not None, "scope_n": scope.get("store_count", len(scope["names"])) if scope is not None else None,
             "EXPLAIN_EXCLUDE": ex_mod.EXPLAIN_EXCLUDE,
@@ -1325,6 +1858,12 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         keys = {k[8:] for k in f.keys() if k.startswith("xreason_")} | {k[6:] for k in f.keys() if k.startswith("xpick_")}
         conn = connect(path)
         try:
+            if len(keys) == 1 and user.is_supervisor:
+                v_chk = next(iter(keys))
+                snap_chk = pick_date(conn, f.get("date"))
+                scope_chk = ex_mod.scope_for(conn, user)
+                if ex_mod.supervisor_target_out_of_scope(conn, user, scope_chk, ind_key="", snap=snap_chk, vins=[v_chk]):
+                    raise HTTPException(403, "仅允许对本所辖区域内的门店提交申请")
             try:
                 if len(keys) > 1:
                     raise ex_mod.ExemptionError(ONE_ONLY)
@@ -1337,6 +1876,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 snap = pick_date(conn, f.get("date"))
                 res = ex_mod.request_exclusions(conn, user, snap, items=[(v, why)])
             except (ex_mod.ExemptionError, HTTPException) as exc:
+                if isinstance(exc, HTTPException) and exc.status_code == 403:
+                    raise
                 return _row_back(back, "r-" + (next(iter(keys)) if len(keys) == 1 else ""), err=str(getattr(exc, "detail", exc)),
                                  row=next(iter(keys)) if len(keys) == 1 else "")
             if not res["created"]:
@@ -1371,6 +1912,19 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             legacy_vins = [x for x in re.split(r"[\s,;，；]+", (f.get("vins") or "").strip()) if x]
             if len(rows) + len(legacy_rows) + len(legacy_vins) > 1:
                 raise ex_mod.ExemptionError(ONE_ONLY)
+            if user.is_supervisor and indicator in ex_mod.INDICATORS:
+                chk_rows = [int(x) for x in rows] + [int(x) for x in legacy_rows if str(x).isdigit()]
+                scope_chk = ex_mod.scope_for(conn, user)
+                if ex_mod.supervisor_target_out_of_scope(
+                    conn,
+                    user,
+                    scope_chk,
+                    ind_key=indicator,
+                    snap=snap,
+                    row_nos=chk_rows,
+                    vins=legacy_vins,
+                ):
+                    raise HTTPException(403, "仅允许对本所辖区域内的门店提交申请")
             if rows:
                 row = next(iter(rows))
                 why = (f.get("reason_" + row) or "").strip()
@@ -1388,25 +1942,82 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 notes = [f"{v}（{w}）" for v, w in res["skipped"][:1]] + res["problems"][:1]
                 raise ex_mod.ExemptionError("未提交：" + "；".join(notes))
         except (ex_mod.ExemptionError, HTTPException) as exc:
+            if isinstance(exc, HTTPException) and exc.status_code == 403:
+                raise
             return _row_back(back, ("r-" + row) if row else "", err=str(getattr(exc, "detail", exc)), row=row)
         _dispatch_report_exemption_notify(conn, "exemption_submitted", res["created"], actor_name=user.display_name or user.username)
         return _row_back(back, ("r-" + row) if row else "", msg="已提交 1 条修正结果申请，等待管理员审批", row=row, ok="1")
 
+    def _list_mine_exemptions(
+        conn,
+        user: Principal,
+        *,
+        status: str = "",
+        indicator: str = "",
+        kind: str = "",
+        q: str = "",
+        region: str = "",
+        store: str = "",
+        date_from: str = "",
+        date_to: str = "",
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        st_scope = _store_scope(conn, user)
+        if st_scope is not None:
+            if st_scope["unbound"]:
+                return []
+            all_rows = ex_mod.list_exemptions(
+                conn,
+                status=status,
+                indicator=indicator,
+                kind=kind,
+                q=q,
+                region=region,
+                store=store,
+                date_from=date_from,
+                date_to=date_to,
+                limit=limit,
+            )
+            return [
+                r
+                for r in all_rows
+                if (str(r.get("store_code") or "").strip().casefold() in st_scope["codes"])
+                or (str(r.get("store_name") or "").strip().casefold() in st_scope["names"])
+            ]
+        return ex_mod.list_exemptions(
+            conn,
+            requester=user.username,
+            status=status,
+            indicator=indicator,
+            kind=kind,
+            q=q,
+            region=region,
+            store=store,
+            date_from=date_from,
+            date_to=date_to,
+            limit=limit,
+        )
+
     @app.get("/exemptions/mine", response_class=HTMLResponse)
     def exemption_mine(request: Request, msg: str = "", err: str = "", status: str = "", indicator: str = "", kind: str = "",
                        q: str = "", region: str = "", store: str = "", date_from: str = "", date_to: str = "",
-                       conn=Depends(get_conn), user=Depends(requester_required)):
-        rows = [mask_exemption_row(x) for x in ex_mod.list_exemptions(conn, requester=user.username, status=status, indicator=indicator, kind=kind, q=q,
-                                      region=region, store=store, date_from=date_from, date_to=date_to)]
+                       conn=Depends(get_conn), user=Depends(exemption_mine_required)):
+        st_scope = _store_scope(conn, user)
+        rows = [mask_exemption_row(x) for x in _list_mine_exemptions(
+            conn, user, status=status, indicator=indicator, kind=kind, q=q,
+            region=region, store=store, date_from=date_from, date_to=date_to,
+        )]
         entity_ctx = entity_links_mod.build_template_helpers(
             request,
             vins=[r.get("vin") for r in rows],
             enabled=True,
             conn=conn,
         )
+        reg_opts = st_scope["regions"] if st_scope is not None else regions(conn)
+        store_opts = st_scope["display_names"] if st_scope is not None else stores_of(conn, region)
         return page(request, "exemption_mine.html", conn, user, rows=rows, msg=msg, err=err, status_cn=ex_mod.STATUS_CN, inds=ex_mod.INDICATORS,
                     kind_cn=ex_mod.KIND_CN, status=status, indicator=indicator, kind=kind, q=q, date_from=date_from, date_to=date_to,
-                    region=region, store=store, regions=regions(conn), stores_list=stores_of(conn, region), **entity_ctx)
+                    region=region, store=store, regions=reg_opts, stores_list=store_opts, **entity_ctx)
 
     @app.post("/exemptions/{ex_id}/withdraw")
     def exemption_withdraw(ex_id: int, csrf: str = Form(""), conn=Depends(get_conn), user=Depends(requester_required)):
@@ -1510,49 +2121,35 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return page(request, "admin_exemption_detail.html", conn, user, r=r_dict, log=log_rows,
                     status_cn=ex_mod.STATUS_CN, kind_cn=ex_mod.KIND_CN, inds=ex_mod.INDICATORS, **entity_ctx)
 
-    # ---- 管理员：给督导分配门店
-    @app.get("/admin/users/{uid}/stores", response_class=HTMLResponse)
-    def admin_user_stores(uid: int, request: Request, msg: str = "", region: str = "", conn=Depends(get_conn), user=Depends(account_admin_required)):
-        u = conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
-        if not u:
-            raise HTTPException(404)
-        matched = {r["code"] for r in ex_mod.supervisor_stores(conn, u["username"], u["supervisor_name"] or "")}
-        stores = [dict(r) for r in conn.execute("SELECT code,name,region,supervisor,supervisor_phone FROM stores WHERE active=1" + (" AND region=?" if region else "") + " ORDER BY seq", (region,) if region else ())]
-        return page(request, "admin_user_stores.html", conn, user, u=dict(u), stores=stores, mine=set(), by_name=matched, msg=msg, region=region, regions=regions(conn))
-
-    @app.post("/admin/users/{uid}/stores")
-    def admin_user_stores_save(uid: int, supervisor_name: str = Form(""), codes: list[str] = Form([]), region: str = Form(""), csrf: str = Form(""),
-                               conn=Depends(get_conn), user=Depends(account_admin_required)):
-        check_csrf(user, csrf)
-        return _back(f"/admin/users/{uid}/stores", msg="督导门店只按飞书联络表的「督导」字段自动匹配，已不支持手工分配；请在飞书表里修改")
-        u = conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
-        if not u:
-            raise HTTPException(404)
-        valid = {r[0] for r in conn.execute("SELECT code FROM stores")}
-        with conn:
-            conn.execute("UPDATE users SET supervisor_name=? WHERE id=?", (supervisor_name.strip() or None, uid))
-            if region:   # 按区域筛选时只改动该区域内的门店，其他区域已分配的保持不变
-                conn.execute("DELETE FROM user_stores WHERE user_id=? AND store_code IN (SELECT code FROM stores WHERE region=?)", (uid, region))
-            else:
-                conn.execute("DELETE FROM user_stores WHERE user_id=?", (uid,))
-            conn.executemany("INSERT INTO user_stores(user_id,store_code) VALUES (?,?)", [(uid, c) for c in set(codes) if c in valid])
-        service.audit(conn, user.username, "user.stores", f"{u['username']} sup={supervisor_name} manual={len(codes)}")
-        return _back(f"/admin/users/{uid}/stores", msg="已保存", **({"region": region} if region else {}))
-
     # ------------------------------------------------------------------ 日报导出（取代 Excel 日报）
     @app.get("/export/daily-report.xlsx")
     def export_daily_report(date: str | None = None, detail: int = 0, conn=Depends(get_conn), user=Depends(login_required)):
         date = pick_date(conn, date)
-        body = daily_mod.build_daily_report(conn, date, include_detail=bool(detail), full_detail=True)
+        st_scope = _store_scope(conn, user)
+        if st_scope is not None:
+            body = daily_mod.build_store_daily_report(
+                conn,
+                date,
+                st_scope["codes"],
+                st_scope["names"],
+                include_detail=bool(detail),
+                full_detail=True,
+            )
+        else:
+            body = daily_mod.build_daily_report(conn, date, include_detail=bool(detail), full_detail=True)
         name = daily_mod.report_filename(date)
         return Response(body, media_type=XLSX_MIME, headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
 
     @app.get("/reports/daily", response_class=HTMLResponse)
     def daily_page(request: Request, date: str | None = None, region: str = "", conn=Depends(get_conn), user=Depends(login_required)):
         ctx = common(conn, request, date, user)
+        st_scope = _store_scope(conn, user)
         hist = [{"date": s["snapshot_date"], "ingested_at": s["ingested_at"], "name": daily_mod.report_filename(s["snapshot_date"])}
                 for s in ctx["snaps"]]
-        return _TPL.TemplateResponse(request, "daily.html", {**ctx, "region": region, "regions": regions(conn), "hist": hist, "engine": os.getenv("MHERO_REPORT_ENGINE", "excel")})
+        return _TPL.TemplateResponse(request, "daily.html", {
+            **ctx, "region": region,
+            "regions": st_scope["regions"] if st_scope is not None else regions(conn),
+            "hist": hist, "engine": os.getenv("MHERO_REPORT_ENGINE", "excel")})
 
     # ------------------------------------------------------------------ 设置：剔除规则（管理员）
     @app.get("/settings/exclusion-rules", response_class=HTMLResponse)
@@ -1620,10 +2217,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.get("/export/home.xlsx")
     def export_home(date: str | None = None, region: str = "", sort: str = "", conn=Depends(get_conn), user=Depends(login_required)):
-        """首页 / 总表页：全国 + 区域指标表（列同页面：名次、区域、各指标 率 / 分子 / 分母 / 名次）。"""
+        """首页 / 总表页：全国 + 区域指标表（门店角色仅含绑定门店）。"""
         date = pick_date(conn, date)
-        home = home_table(load_sheet(conn, date, "summary", None)[0], sort, region)
-        heads = ["名次", "区域"]
+        st_scope = _store_scope(conn, user)
+        home = _store_home_table(conn, date, st_scope, sort) if st_scope is not None else home_table(load_sheet(conn, date, "summary", None)[0], sort, region)
+        heads = ["名次", "门店" if st_scope is not None else "区域"]
         for c in home["cols"]:
             a, b = c["sub"].split("/")
             heads += [f"{c['title']}完成率", f"{c['title']}·{a}", f"{c['title']}·{b}", f"{c['title']}名次"]
@@ -1656,7 +2254,10 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         if slug not in TABLE_TITLES or slug == "summary":
             raise HTTPException(404)
         date = pick_date(conn, date)
+        st_scope = _store_scope(conn, user)
         sheet = load_sheet(conn, date, CALC_SLUG.get(slug, slug), None)[0]
+        if st_scope is not None:
+            sheet = _filter_sheet_for_store(conn, date, sheet, st_scope)
         if slug == "spare-parts":
             m = sheet.matrix or {}
             rows = [r for r in m.get("rows", [])
@@ -1667,15 +2268,17 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             sheets = [(TABLE_TITLES[slug][0], heads, body)]
         else:
             sheets = [(b["title"], b["headers"], [[c["v"] for c in row] for row in b["rows"]] + ([[c["v"] for c in b["total"]]] if b["total"] else []))
-                      for b in render_blocks(sheet, region, q, store_regions(conn))]
+                      for b in render_blocks(sheet, "" if st_scope is not None else region, q, store_regions(conn))]
         return xl_response(f"{EXPORT_NAMES[CALC_SLUG.get(slug, slug)]}_{date}{'_' + region if region else ''}.xlsx", sheets)
 
     @app.get("/export/stores.xlsx")
     def export_stores(date: str | None = None, region: str = "", q: str = "", sort: str = "region", conn=Depends(get_conn), user=Depends(login_required)):
         """门店指标列表：与页面同样的筛选、排序、列。"""
         date = pick_date(conn, date)
+        st_scope = _store_scope(conn, user)
         data = _store_view(conn, date)
-        rows = [_fmt_store(s) for s in data["stores"]
+        pool = [s for s in data["stores"] if _matches_store_scope(s, st_scope)] if st_scope is not None else data["stores"]
+        rows = [_fmt_store(s) for s in pool
                 if (not region or (s["region"] or "").casefold() == region.casefold())
                 and (not q or q.casefold() in (s["name"] or "").casefold() or q.casefold() in (s["code"] or "").casefold())]
         if sort in si_mod.ORDER:
@@ -1701,7 +2304,10 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return xl_response(f"门店指标_{date}{'_' + region if region else ''}.xlsx", [("门店指标", heads, body)])
 
     @app.get("/export/stores/{code}.xlsx")
-    def export_store_detail(code: str, date: str | None = None, conn=Depends(get_conn), user=Depends(login_required)):
+    def export_store_detail(code: str, request: Request, date: str | None = None, conn=Depends(get_conn), user=Depends(login_required)):
+        host = entity_links_mod.host_header_from_request(request)
+        if user.is_store and not user.can_read_store(code, conn=conn, host_header=host):
+            raise HTTPException(403, "门店账号仅可查看已绑定门店的数据")
         date = pick_date(conn, date)
         st = next((s for s in _store_view(conn, date)["stores"] if (s["code"] or "").casefold() == code.casefold()), None)
         if not st:
@@ -1751,11 +2357,12 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.get("/export/exemptions/mine.xlsx")
     def export_exemptions_mine(status: str = "", indicator: str = "", kind: str = "", q: str = "", region: str = "", store: str = "",
-                               date_from: str = "", date_to: str = "", conn=Depends(get_conn), user=Depends(requester_required)):
-        rows = ex_mod.list_exemptions(conn, requester=user.username, status=status, indicator=indicator, kind=kind, q=q,
-                                      region=region, store=store, date_from=date_from, date_to=date_to, limit=100000)
+                               date_from: str = "", date_to: str = "", conn=Depends(get_conn), user=Depends(exemption_mine_required)):
+        rows = _list_mine_exemptions(conn, user, status=status, indicator=indicator, kind=kind, q=q,
+                                     region=region, store=store, date_from=date_from, date_to=date_to, limit=100000)
         name_map = recip_mod.build_name_lookup(conn=conn)
-        return xl_response(f"我的申请_{datetime.now():%Y-%m-%d}.xlsx", [("我的申请", REQ_HEADS, _req_rows(rows, True, name_map=name_map))])
+        title = "本店申请" if user.is_store else "我的申请"
+        return xl_response(f"{title}_{datetime.now():%Y-%m-%d}.xlsx", [(title, REQ_HEADS, _req_rows(rows, True, name_map=name_map))])
 
     @app.get("/export/exemptions/new.xlsx")
     def export_exemption_new(indicator: str = "first_service", date: str | None = None, q: str = "", store: str = "", region: str = "",
@@ -1812,47 +2419,12 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
              [[h["at"], _actor_label(h["actor"]), h["action"], f"{h['from_status'] or ''} → {h['to_status'] or ''}", mask_sensitive_text(h["comment"] or "")] for h in ex_mod.history(conn, ex_id)])])
 
     @app.get("/export/admin/users.xlsx")
-    def export_admin_users(region: str = "", conn=Depends(get_conn), user=Depends(account_admin_required)):
-        """账号列表（不含任何密码 / 令牌信息）。"""
-        name_map = recip_mod.build_name_lookup(conn=conn)
-        users = [dict(r) for r in conn.execute("SELECT id,username,display_name,role,disabled,auth_source,created_at,last_login,supervisor_name,global_admin FROM users ORDER BY id")]
-        body = []
-        for u in users:
-            n, regs, rs = "", "", set()
-            if u["role"] == "supervisor":   # 可申请门店：只按飞书联络表「督导」匹配（与页面、实际权限一致）
-                sr = ex_mod.supervisor_stores(conn, u["username"], u["supervisor_name"] or "")
-                rs = {r["region"] for r in sr if r["region"]}
-                n, regs = len(sr), "、".join(sorted(rs))
-            if region and region not in rs:
-                continue
-            label = {"admin": "超级管理员" if (u["global_admin"] or u["auth_source"] == "local") else "本系统超级管理员",
-                     "readonly_admin": "只读管理员", "supervisor": "督导"}.get(u["role"], "用户")
-            body.append([mask_phone(u["username"]), u["display_name"] or "", label, u["supervisor_name"] or "",
-                         n, regs, "已停用" if u["disabled"] else "正常", u["auth_source"], u["created_at"], u["last_login"] or ""])
-        audit = [
-            [
-                a["at"],
-                mask_sensitive_text(recip_mod.resolve_person_name(a["actor"], username=str(a["actor"] or ""), name_map=name_map, fallback="") or mask_phone(a["actor"])),
-                a["action"],
-                mask_sensitive_text(recip_mod.sanitize_phones_in_text(a["detail"], name_map)),
-                a["ip"],
-            ]
-            for a in conn.execute("SELECT * FROM audit_log ORDER BY id DESC LIMIT 200")
-        ]
-        return xl_response(f"账号列表_{datetime.now():%Y-%m-%d}.xlsx", [
-            ("账号", ["用户名", "姓名", "角色", "督导姓名", "可申请门店数（飞书匹配）", "所在区域", "状态", "来源", "创建时间", "最近登录"], body),
-            ("最近操作记录", ["时间", "操作者", "动作", "详情", "IP"], audit)])
+    def export_admin_users(user=Depends(login_required)):
+        raise HTTPException(403, _LOCAL_USER_MGMT_RETIRED)
 
     @app.get("/export/admin/users/{uid}/stores.xlsx")
-    def export_admin_user_stores(uid: int, region: str = "", conn=Depends(get_conn), user=Depends(account_admin_required)):
-        u = conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
-        if not u:
-            raise HTTPException(404)
-        matched = {r["code"] for r in ex_mod.supervisor_stores(conn, u["username"], u["supervisor_name"] or "")}
-        rows = conn.execute("SELECT code,name,region,supervisor FROM stores WHERE active=1" + (" AND region=?" if region else "") + " ORDER BY seq", (region,) if region else ()).fetchall()
-        body = [[r["name"], r["code"], r["region"] or "", r["supervisor"] or "", "是" if r["code"] in matched else "否"] for r in rows]
-        fname_user = (u["display_name"] or u["supervisor_name"] or mask_phone(u["username"])).strip()
-        return xl_response(f"可申请门店_{fname_user}.xlsx", [("可申请门店", ["门店", "门店编码", "区域", "飞书「督导」", "可申请"], body)])
+    def export_admin_user_stores(uid: int, user=Depends(login_required)):
+        raise HTTPException(403, _LOCAL_USER_MGMT_RETIRED)
 
     @app.get("/export/admin/exclusion-rules.xlsx")
     def export_exclusion_rules(region: str = "", conn=Depends(get_conn), user=Depends(admin_view_required)):
@@ -1900,9 +2472,20 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             view = "quarter"
         shot = view if view in {"months", "quarter", "indicators"} else ""
         tab = _weekly_tab(tab, default="quarter" if shot == "quarter" else "months")
+        st_scope = _store_scope(conn, user)
+        if st_scope is not None:
+            model = _filter_weekly_for_store(model, st_scope)
         can_write = not demo and not user.preview_admin
         model["can_import"] = can_write and user.role == "admin"
-        model["can_edit"] = can_write and user.role in {"admin", "supervisor"}
+        commentary_keys = list((model.get("commentary") or {}).keys())
+        if can_write and user.role == "admin":
+            editable_regions = commentary_keys
+        elif can_write and user.role == "supervisor":
+            editable_regions = [r for r in commentary_keys if user.can_write_region(r, conn=conn)]
+        else:
+            editable_regions = []
+        model["editable_regions"] = editable_regions
+        model["can_edit"] = bool(editable_regions)
         return common(conn, request, None, user, need_snapshot=False, model=model, shot=shot, tab=tab, demo=demo, msg=msg)
 
     def _weekly_updated(week, tab, msg):
@@ -1966,6 +2549,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         check_csrf(user, csrf)
         if user.role not in {"admin", "supervisor"} or getattr(user, "preview_admin", ""):
             raise HTTPException(403, "只有督导或管理员可以填写原因")
+        if user.is_supervisor and not user.can_write_region(region, conn=conn):
+            raise HTTPException(403, "仅允许填写本所辖区域的周报原因")
         try:
             weekly_mod.save_commentary(conn, week, region, body, user.username)
         except weekly_mod.WeeklyImportError as exc:
@@ -2251,7 +2836,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             pass
 
     @app.get("/notifications", response_class=HTMLResponse)
-    def report_notifications_page(request: Request, conn=Depends(get_conn), user=Depends(login_required)):
+    def report_notifications_page(request: Request, conn=Depends(get_conn), user=Depends(config_view_required)):
         if _report_notify_store is None:
             raise HTTPException(503, "通知管理组件未加载")
         can_edit = _can_edit_report_notify(user)
@@ -2269,7 +2854,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return page(request, "notifications.html", conn, user, panel_html=panel_html)
 
     @app.get("/api/national-recipients")
-    def report_national_recipients_list(conn=Depends(get_conn), user=Depends(login_required)):
+    def report_national_recipients_list(conn=Depends(get_conn), user=Depends(config_view_required)):
         return JSONResponse(
             {
                 "ok": True,
@@ -2280,7 +2865,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         )
 
     @app.post("/api/national-recipients")
-    async def report_national_recipients_save(request: Request, user=Depends(login_required)):
+    async def report_national_recipients_save(request: Request, user=Depends(config_view_required)):
         if not _can_edit_report_notify(user):
             return JSONResponse({"ok": False, "error": "当前账号无权修改全国收件人"}, status_code=403)
         payload = await request.json()
@@ -2296,7 +2881,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             conn.close()
 
     @app.post("/api/national-recipients/{rid}/toggle")
-    async def report_national_recipients_toggle(rid: str, request: Request, user=Depends(login_required)):
+    async def report_national_recipients_toggle(rid: str, request: Request, user=Depends(config_view_required)):
         if not _can_edit_report_notify(user):
             return JSONResponse({"ok": False, "error": "当前账号无权修改全国收件人"}, status_code=403)
         try:
@@ -2318,7 +2903,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.post("/api/national-recipients/{rid}/delete")
     @app.delete("/api/national-recipients/{rid}")
-    def report_national_recipients_delete(rid: str, request: Request, user=Depends(login_required)):
+    def report_national_recipients_delete(rid: str, request: Request, user=Depends(config_view_required)):
         if not _can_edit_report_notify(user):
             return JSONResponse({"ok": False, "error": "当前账号无权修改全国收件人"}, status_code=403)
         conn = connect(path)
@@ -2333,12 +2918,12 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             conn.close()
 
     @app.get("/notifications/heroclaw")
-    def report_notifications_jump(request: Request, user=Depends(login_required)):
+    def report_notifications_jump(request: Request, user=Depends(config_view_required)):
         host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
         return RedirectResponse(_hc_resolve_url(host, "report"), status_code=302)
 
     @app.get("/api/notifications/config")
-    def report_notifications_cfg(user=Depends(login_required)):
+    def report_notifications_cfg(user=Depends(config_view_required)):
         if _report_notify_store is None:
             raise HTTPException(503, "通知管理组件未加载")
         return JSONResponse(
@@ -2357,7 +2942,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             conn.close()
 
     @app.post("/api/notifications/rules")
-    async def report_notifications_save(request: Request, user=Depends(login_required)):
+    async def report_notifications_save(request: Request, user=Depends(config_view_required)):
         if _report_notify_store is None:
             raise HTTPException(503, "通知管理组件未加载")
         payload = await request.json()
@@ -2374,7 +2959,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return JSONResponse(body, status_code=st)
 
     @app.post("/api/notifications/rules/{rule_id}/toggle")
-    async def report_notifications_toggle(rule_id: str, request: Request, user=Depends(login_required)):
+    async def report_notifications_toggle(rule_id: str, request: Request, user=Depends(config_view_required)):
         if _report_notify_store is None:
             raise HTTPException(503, "通知管理组件未加载")
         try:
@@ -2396,7 +2981,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return JSONResponse(body, status_code=st)
 
     @app.post("/api/notifications/rules/{rule_id}/delete")
-    def report_notifications_delete(rule_id: str, request: Request, user=Depends(login_required)):
+    def report_notifications_delete(rule_id: str, request: Request, user=Depends(config_view_required)):
         if _report_notify_store is None:
             raise HTTPException(503, "通知管理组件未加载")
         actor = _actor_display(user)
@@ -2411,7 +2996,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return JSONResponse(body, status_code=st)
 
     @app.post("/api/notifications/test")
-    async def report_notifications_test(request: Request, user=Depends(login_required)):
+    async def report_notifications_test(request: Request, user=Depends(config_view_required)):
         if _report_notify_store is None:
             raise HTTPException(503, "通知管理组件未加载")
         payload = await request.json()

@@ -7,7 +7,7 @@
     <h1>{{ st.name }}</h1>
     <div class="ant-page-header-meta">{{ st.code }} · {{ st.region or '无区域' }}{% if st.store_type %} · <span class="ant-tag {{ 'ant-tag-success' if st.store_type == '直营店' else '' }}">{{ st.store_type }}</span>{% elif st.direct %} · <span class="ant-tag ant-tag-success">直营店</span>{% endif %}{% if st.store_func %} · <span class="ant-tag ant-tag-processing">{{ st.store_func }}</span>{% endif %}{% if st.status == 'retired' %} · <span class="ant-tag ant-tag-warning">已退网</span>{% endif %}{% if st.supervisor %} · 督导 {{ st.supervisor }}{% endif %}{% if date %} · 快照 {{ date }}{% endif %}</div>
   </div>
-  {% if st.has_metrics %}
+  {% if st.has_metrics and not summary_only %}
   <div class="ant-page-header-actions">
     {% set xl_url = "/export/stores/" ~ st.code ~ ".xlsx?date=" ~ date %}{% set xl_fixed = true %}{% include "_export_btn.html" %}
   </div>
@@ -28,7 +28,7 @@
 
 {% if st.has_metrics %}
 <div class="sheet" data-ds-summary><table class="xl" id="dt">
-  <thead><tr><th style="text-align:left">指标</th><th>分母</th><th>分子</th><th>完成率</th><th>全国名次</th><th>已修正</th><th>已剔除</th><th>待审批申请</th><th>操作</th></tr></thead>
+  <thead><tr><th style="text-align:left">指标</th><th>分母</th><th>分子</th><th>完成率</th><th>全国名次</th><th>已修正</th><th>已剔除</th><th>待审批申请</th>{% if not summary_only %}<th>操作</th>{% endif %}</tr></thead>
   <tbody>
   {% for i in inds %}{% set c = i.c %}<tr>
     <td style="font-weight:600">{{ i.title }}<span class="s">{{ i.head[1] }} / {{ i.head[0] }}</span></td>
@@ -37,10 +37,10 @@
     <td>{{ c.corrected }}</td>
     <td>{{ c.ex_total }}{% if c.ex_total %}<span class="s">规则 {{ c.ex_rule }} · 无区域 {{ c.ex_noregion }} · 整车 {{ c.ex_vin }}</span>{% endif %}</td>
     <td>{{ c.pending_fix }}</td>
-    <td><a href="{{ i.url }}">查看车辆明细</a></td></tr>{% endfor %}
+    {% if not summary_only %}<td><a href="{{ i.url }}">查看车辆明细</a></td>{% endif %}</tr>{% endfor %}
   <tr><td style="font-weight:600">常备件备库率<span class="s">≥{{ (st.spare.threshold*100)|round|int }}% 达标</span></td>
     <td colspan="2">{{ '达标' if st.spare.ok else '未达标' }}</td><td><span class="v">{{ st.spare.rate_t }}</span></td>
-    <td>{% if st.spare.rank %}第 {{ st.spare.rank }}{% else %}-{% endif %}</td><td>-</td><td>-</td><td>-</td><td><a href="{{ spare_url }}">备件明细</a></td></tr>
+    <td>{% if st.spare.rank %}第 {{ st.spare.rank }}{% else %}-{% endif %}</td><td>-</td><td>-</td><td>-</td>{% if not summary_only %}<td><a href="{{ spare_url }}">备件明细</a></td>{% endif %}</tr>
   </tbody></table></div>
 
 <details class="ant-collapse ant-collapse-ghost ant-mt-2">
@@ -62,7 +62,7 @@
 </div>
 {% endif %}
 
-{% if st.has_metrics or apps %}
+{% if not summary_only and (st.has_metrics or apps) %}
 <div class="ant-card ant-mt-2">
   <div class="ant-card-head"><h2 class="ant-card-head-title">本店的修正 / 剔除申请</h2></div>
   <div class="ant-card-body">

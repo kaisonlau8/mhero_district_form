@@ -600,7 +600,10 @@ def _login(client, username, password):
 def test_weekly_page_nav_and_roles(conn, tmp_path):
     service.create_user(conn, "boss", "boss-password-1", role="admin")
     service.create_user(conn, "viewer1", "viewer-password-1", role="viewer")
-    service.create_user(conn, "sup1", "supervisor-password-1", role="supervisor")
+    service.create_user(conn, "sup1", "supervisor-password-1", role="supervisor", supervisor_name="华东督导")
+    conn.execute("UPDATE stores SET supervisor='华东督导' WHERE region LIKE '华东%'")
+    if conn.execute("SELECT COUNT(*) FROM stores WHERE supervisor='华东督导'").fetchone()[0] == 0:
+        conn.execute("INSERT INTO stores(code,name,region,seq,active,supervisor) VALUES ('HD_TEST','华东测试店','华东区',999,1,'华东督导')")
     conn.commit()
     db = Path(conn.execute("PRAGMA database_list").fetchone()[2])
     conn.close()

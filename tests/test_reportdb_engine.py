@@ -128,7 +128,7 @@ def test_supervisor_sees_everything_unmasked_viewer_masked(web):
     rn_other = conn_row(web["db"], "second_service", D2)
     r = sup.post("/exemptions/request", data={"indicator": "second_service", "date": SNAP1, "row_nos": rn_other, "category": "其他", "reason": "x",
                                               "kind": "exclude", "csrf": tok(sup, "/exemptions/new")}, follow_redirects=False)
-    assert "err=" in r.headers["location"]   # 越权被拒
+    assert r.status_code == 403   # 跨区越权直接返回 403
     assert ex.list_exemptions(connect(web["db"]), kind="exclude") == []
 
 
@@ -393,7 +393,7 @@ def test_home_secondary_area(web):
     assert "<details class=\"qa\">" in html and "<details class=\"qa\" open" not in html
     assert "/admin/users" not in html and "/settings/exclusion-rules" not in html
     adm = web["admin"].get(f"/?date={SNAP1}").text
-    assert "/admin/users" in adm and "/settings/exclusion-rules" in adm and "剔除规则" in adm
+    assert "/admin/users" not in adm and "/admin/accounts" in adm and "/settings/exclusion-rules" in adm and "剔除规则" in adm
     for d in ("stock", "task", "first-service", "second-service", "new-policy", "renewal"):
         assert f"/data/{d}?date={SNAP1}" in html
     for slug in ("direct-stores", "region-indicators", "spare-parts"):
@@ -416,15 +416,15 @@ def test_nav_hierarchy_by_role(web):
     assert 'class="brand"' in v and ">区域报表<" in v and "自建库" not in v
     for t in ("首页", "报表", "日报下载", "总表", "区域指标", "直营店指标", "常备件备库率"):
         assert t in v
-    assert "明细数据" not in v and "门店指标" not in v   # 用户只看汇总
+    assert "明细数据" not in v and "门店指标" in v   # 用户只看汇总（含门店汇总页，不含单车明细）
     assert v.count('aria-haspopup="true"') == 2   # 报表 / 用户菜单
     assert "排序" not in v and "督导申请" not in v and ">管理<" not in v and "/admin/" not in v and "/settings/" not in v
     assert 'class="mi on"' in v and "报表</button>" in v   # 当前所在分组高亮
     assert v.count('class="cur"') == 1 and 'aria-current="page"' in v and "退出登录" in v and "修改密码" in v
     s = _nav(web["sup1"].get("/").text)
-    assert "督导申请" in s and "我的申请" in s and ">管理<" not in s and "/admin/users" not in s
+    assert "督导申请" in s and "我的申请" in s and ">管理<" not in s and "/admin/users" not in s and 'href="/notifications"' not in s
     a = _nav(web["admin"].get("/").text)
-    assert "督导申请" in a and "用户管理" in a and "备件名单设置" in a and "剔除规则" in a and "修正结果 / 剔除审批" in a and "申请修正结果" in a and "申请剔除" in a
+    assert "督导申请" in a and "/admin/users" not in a and "权限管理中心" in a and "备件名单设置" in a and "剔除规则" in a and "修正结果 / 剔除审批" in a and "申请修正结果" in a and "申请剔除" in a
 
 
 def test_mobile_nav_drawer_hooks(web):
@@ -444,7 +444,7 @@ def test_mobile_nav_drawer_hooks(web):
     # 页面自带的 .nav-backdrop 遮罩元素：桌面隐藏、移动端随 body.nav-open 淡入并锁定滚动
     assert "body.nav-open .nav-backdrop" in html
     assert "body.nav-open { overflow: hidden; }" in html
-    for label in ("首页", "报表", "明细数据", "退出登录", "修改密码", "用户管理"):
+    for label in ("首页", "报表", "明细数据", "退出登录", "修改密码", "权限管理中心"):
         assert label in nav
 
 
@@ -748,7 +748,7 @@ def test_region_filter_on_every_page(web):
         h = sup.get(u).text
         assert 'name="region"' in h, u
         assert sup.get(u + ("&" if "?" in u else "?") + "region=" + reg).status_code == 200, u
-    for u in ["/admin/exemptions", "/admin/users", "/settings/exclusion-rules", "/settings/spare-parts"]:
+    for u in ["/admin/exemptions", "/settings/exclusion-rules", "/settings/spare-parts"]:
         assert 'name="region"' in adm.get(u).text, u
         assert adm.get(u + "?region=" + reg).status_code == 200, u
     # 首页只剩该区域一行 + 全国

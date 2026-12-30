@@ -103,33 +103,28 @@ def test_local_without_access_is_reported_not_deleted(env):
 def test_admin_button_and_page_autosync(env):
     db, f, svc = env
     app = create_app(db)
-    app.state.account_bridge = svc
     conn = connect(db)
     tok, _ = service.create_session(conn, service.get_user(conn, "boss")["id"])
     conn.close()
     c = TestClient(app); c.cookies.set("reportdb_session", tok)
-    page = c.get("/admin/users").text                                    # page load auto-syncs
-    assert "杨督导" in page and "13700000001" not in page and "同步统一账号" in page
-    assert "（oidc）" not in page and "(oidc)" not in page and "oidc ·" not in page
-    f.seed("13700000009", "supervisor", ["report"], display="新督导")
-    t = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
-    r = c.post("/admin/users/sync-sso", data={"csrf": t}, follow_redirects=False)
-    assert r.status_code == 303 and "msg=" in r.headers["location"]
-    conn = connect(db); assert service.get_user(conn, "13700000009")["role"] == "supervisor"; conn.close()
-    assert c.post("/admin/users/sync-sso", data={"csrf": "bad"}, follow_redirects=False).status_code in (400, 403)
+    # 本地 /admin/users 已停用并统一 302 跳转黄页权限管理中心，POST /admin/users/sync-sso 返回 403
+    r_get = c.get("/admin/users", follow_redirects=False)
+    assert r_get.status_code == 302 and r_get.headers["location"].endswith("/admin/accounts")
+    t = re.search(r'name="csrf" value="([^"]+)"', c.get("/").text).group(1)
+    assert c.post("/admin/users/sync-sso", data={"csrf": t}, follow_redirects=False).status_code == 403
+    assert c.post("/admin/users/sync-sso", data={"csrf": "bad"}, follow_redirects=False).status_code == 403
 
 
 def test_button_without_bridge_reports_error(env):
     db, f, svc = env
     app = create_app(db)
-    app.state.account_bridge = None; app.state._bridge_cache = None
     conn = connect(db)
     tok, _ = service.create_session(conn, service.get_user(conn, "boss")["id"])
     conn.close()
     c = TestClient(app); c.cookies.set("reportdb_session", tok)
-    t = re.search(r'name="csrf" value="([^"]+)"', c.get("/admin/users").text).group(1)
+    t = re.search(r'name="csrf" value="([^"]+)"', c.get("/").text).group(1)
     r = c.post("/admin/users/sync-sso", data={"csrf": t}, follow_redirects=False)
-    assert "err=" in r.headers["location"]
+    assert r.status_code == 403
 
 
 def test_audit_fixes_case_conflict_disable_without_access_role_change_resets_detail(env):
@@ -160,14 +155,12 @@ def test_audit_fixes_case_conflict_disable_without_access_role_change_resets_det
 def test_autosync_failure_does_not_break_page(env, monkeypatch):
     db, f, svc = env
     app = create_app(db)
-    class Boom:
-        def snapshot(self): return [{"name": None}]          # malformed → sync_users raises
-    app.state.account_bridge = Boom()
     conn = connect(db)
     tok, _ = service.create_session(conn, service.get_user(conn, "boss")["id"])
     conn.close()
     c = TestClient(app); c.cookies.set("reportdb_session", tok)
-    assert c.get("/admin/users").status_code == 200
+    r = c.get("/admin/users", follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"].endswith("/admin/accounts")
 
 
 def test_lost_access_revokes_sessions(env):

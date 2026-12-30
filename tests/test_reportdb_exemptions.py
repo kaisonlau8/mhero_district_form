@@ -314,16 +314,16 @@ def test_web_workflow(web):
 
 def test_admin_assigns_stores_and_role(web):
     adm = web["admin"]
-    html = adm.get("/admin/users").text
-    sid = re.search(r'/admin/users/(\d+)/stores', html).group(1)
-    page = adm.get(f"/admin/users/{sid}/stores")
-    assert page.status_code == 200 and D1 in page.text
+    # 本地 /admin/users/* 已停用，统一 302 跳转黄页权限管理中心，写接口返回 403
+    r_get = adm.get("/admin/users", follow_redirects=False)
+    assert r_get.status_code == 302 and r_get.headers["location"].endswith("/admin/accounts")
+    r_sub = adm.get("/admin/users/1/stores", follow_redirects=False)
+    assert r_sub.status_code == 302 and r_sub.headers["location"].endswith("/admin/accounts")
     code2 = conn_code(web["db"], D2)
-    r = adm.post(f"/admin/users/{sid}/stores", data={"supervisor_name": "张督导", "codes": code2, "csrf": tok(adm, f"/admin/users/{sid}/stores")}, follow_redirects=False)
-    assert r.status_code == 303 and "msg=" in r.headers["location"]
+    r = adm.post("/admin/users/1/stores", data={"supervisor_name": "张督导", "codes": code2, "csrf": tok(adm, "/")}, follow_redirects=False)
+    assert r.status_code == 403
     html = web["sup1"].get("/exemptions/new?indicator=first_service").text
-    assert html.count('name="reason_') == 1   # 手工分配已停用：只按飞书「督导」匹配
-    assert 'name="codes"' not in page.text and "飞书" in page.text
+    assert html.count('name="reason_') == 1   # 督导仅可申请本人所辖门店
 
 
 def conn_code(db, name):

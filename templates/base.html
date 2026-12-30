@@ -17,17 +17,9 @@
       --card-bg: var(--color-background-primary-default);
     }
     .nav { position: sticky; top: 0; z-index: var(--ant-z-topbar); border-bottom-color: var(--color-separator-border); background: var(--color-background-primary-default); }
-    .nav .in { max-width: 980px; margin: 0 auto; padding: 0 16px; display: flex; align-items: center; gap: 12px; min-height: 56px; }
-    .nav h1 { font: var(--type-headline); display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; flex: none; }
+    .nav h1 { font: var(--type-headline); display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; flex: none; margin: 0; }
     .nav .brand-logo { height: 28px; width: auto; display: block; }
-    .menu { display: flex; align-items: center; gap: 4px; min-width: 0; }
-    .nav .menu a { display: inline-flex; align-items: center; height: 36px; color: var(--color-text-secondary); text-decoration: none; font: var(--type-body-medium); line-height: 1; padding: 0 12px; border-radius: var(--radius-2lg); white-space: nowrap; }
-    @media (hover: hover) {
-      .nav .menu a:hover { background: var(--color-dropdown-item-hover-background); color: var(--color-text-primary); }
-    }
-    .nav .menu a.cur { color: var(--color-button-ghost-foreground); background: var(--color-pill-tab-blue-selected-background); font-weight: 600; }
     @media (max-width: 860px) {
-      .nav .in { padding: 0 16px; height: 100%; min-height: 0; }
       .nav h1 { font-size: 16px; gap: 6px; min-width: 0; }
       .nav .brand-logo { height: 22px; }
       .nav h1 .nav-title-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -42,7 +34,6 @@
       }
       body:has(.nav.open) { overflow: hidden; }
     }
-    .container { max-width: 980px; margin: 24px auto; padding: 0 16px; }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 16px; margin-bottom: 16px; }
     .stat { padding: 16px; }
     .stat .num { font: var(--type-title-1); }
@@ -89,10 +80,10 @@
   {{ ds_sprite()|safe }}
   <header class="nav topbar" id="topbar"><div class="in">
     <h1><img class="brand-logo" src="/static/brand/logo-blue.png" srcset="/static/brand/logo-blue@2x.png 2x" alt="猛士" height="28"><span class="nav-title-text">DMS 数据同步控制台</span></h1>
-    <nav class="menu" id="mainmenu" aria-label="主导航">
+    <nav class="menu ds-nav" id="mainmenu" aria-label="主导航">
       <a href="/" class="{{ 'cur' if request.path == '/' }}" {% if request.path == '/' %}aria-current="page"{% endif %}>控制台</a>
       <a href="/contacts" class="{{ 'cur' if request.path.startswith('/contacts') }}" {% if request.path.startswith('/contacts') %}aria-current="page"{% endif %}>联系人</a>
-      <a href="/notifications" class="{{ 'cur' if request.path.startswith('/notifications') }}" {% if request.path.startswith('/notifications') %}aria-current="page"{% endif %}>通知管理</a>
+      {% if can_view_config %}<a href="/notifications" class="{{ 'cur' if request.path.startswith('/notifications') }}" {% if request.path.startswith('/notifications') %}aria-current="page"{% endif %}>通知管理</a>{% endif %}
     </nav>
   </div></header>
   <div class="container"{% if request.path != '/' %} data-ds-back="/" data-ds-back-label="首页"{% endif %}>
