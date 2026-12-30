@@ -114,7 +114,8 @@ def test_pages(client, tmp_path):
         d = c.get(f"/stores/{code}")
         assert d.status_code == 200 and "首保实施率" in d.text and "已修正" in d.text and "已剔除" in d.text
         assert "/data/first-service?" in d.text and "store=" in d.text
-        assert c.get("/stores/NOPE").status_code == 404
+        nope = c.get("/stores/NOPE")
+        assert nope.status_code == 200 and "store-cross-nav" in nope.text and "当前快照暂无本店指标数据" in nope.text
         assert c.get("/stores?sort=first_service").status_code == 200
 
 

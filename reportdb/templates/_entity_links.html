@@ -13,7 +13,19 @@
   {%- endif -%}
 {%- endmacro %}
 
-{% macro dataset_cell(col_key, col_label, val, row_vin, has_owner_col=false) -%}
+{% macro store_cell(store_code, store_name) -%}
+  {%- set _sn = (store_name if store_name is not none else '')|string|trim -%}
+  {%- set _sc = (store_code if store_code is not none else '')|string|trim -%}
+  {%- set _label = _sn or _sc -%}
+  {%- set _su = store_url(_sc, _sn) if _label else '' -%}
+  {%- if _su and _label -%}
+    <a class="entity-link" href="{{ _su }}" data-ds-link="off">{{ _label }}</a>
+  {%- else -%}
+    {{ _label }}
+  {%- endif -%}
+{%- endmacro %}
+
+{% macro dataset_cell(col_key, col_label, val, row_vin, has_owner_col=false, row=none) -%}
   {%- set _s = ('' if val is none else val|string) -%}
   {%- set _t = _s|trim -%}
   {%- if not _t -%}
@@ -28,6 +40,10 @@
   {%- elif is_user_name_col(col_key, col_label) -%}
     {%- set _ou = owner_url_for_row(row_vin, 'user', _t) -%}
     {%- if _ou -%}<a class="entity-link" href="{{ _ou }}" target="_blank" rel="noopener" data-ds-link="off">{{ _t }}</a>{%- else -%}{{ _s }}{%- endif -%}
+  {%- elif is_store_name_col(col_key, col_label) -%}
+    {%- set _code_col = store_code_col_for(col_key) -%}
+    {%- set _rc = (row.get(_code_col, '') if row is mapping else '') -%}
+    {{ store_cell(_rc, _t) }}
   {%- else -%}
     {{ _s }}
   {%- endif -%}

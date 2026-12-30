@@ -319,7 +319,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             "person_name": _person_name,
             "is_phone": recip_mod.is_mobile_phone,
             "sanitize_detail": _sanitize_detail,
-            **entity_links_mod.build_template_helpers(request, enabled=bool(user)),
+            **entity_links_mod.build_template_helpers(request, enabled=bool(user), conn=conn, date=cur),
             **extra,
         }
 
@@ -582,34 +582,106 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.get("/stores/{code}", response_class=HTMLResponse)
     def store_detail(code: str, request: Request, date: str | None = None, conn=Depends(get_conn), user=Depends(login_required)):
-        ctx = common(conn, request, date, user)
-        data = _store_view(conn, ctx["date"])
-        st = next((s for s in data["stores"] if (s["code"] or "").casefold() == code.casefold()), None)
-        if not st:
-            raise HTTPException(404, "没有这家门店")
-        _fmt_store(st)
+        ctx = common(conn, request, date, user, need_snapshot=False)
+        host = entity_links_mod.host_header_from_request(request)
+        raw_code = str(code or "").strip().upper()
+        sg_detail = entity_links_mod.lookup_store_detail(raw_code, host_header=host)
+        canon_code = str(sg_detail.get("code") or raw_code).strip().upper()
+
+        st = None
+        if ctx["date"]:
+            data = _store_view(conn, ctx["date"])
+            st = next(
+                (
+                    s
+                    for s in data["stores"]
+                    if (s["code"] or "").strip().upper() in {canon_code, raw_code}
+                ),
+                None,
+            )
+
         inds = []
-        for k in si_mod.ORDER:
-            i = ex_mod.INDICATORS[k]
-            c = st["ind"][k]
-            inds.append({"key": k, "title": i.title, "ds_key": i.ds_key, "head": si_mod.HEADS[k], "c": c,
-                         "url": f"/data/{i.ds_key}?" + urlencode({"date": ctx["date"], "store": st["name"]})})
+        if st is not None:
+            _fmt_store(st)
+            st = dict(st)
+            st["has_metrics"] = True
+            st["store_type"] = str(sg_detail.get("store_type") or ("直营店" if st.get("direct") else "")).strip()
+            st["store_func"] = str(sg_detail.get("store_func") or "").strip()
+            st["status"] = str(sg_detail.get("status") or "active").strip()
+            if not st.get("supervisor") and sg_detail.get("supervisor_name"):
+                st["supervisor"] = str(sg_detail["supervisor_name"]).strip()
+            for k in si_mod.ORDER:
+                i = ex_mod.INDICATORS[k]
+                c = st["ind"][k]
+                inds.append({
+                    "key": k,
+                    "title": i.title,
+                    "ds_key": i.ds_key,
+                    "head": si_mod.HEADS[k],
+                    "c": c,
+                    "url": f"/data/{i.ds_key}?" + urlencode({"date": ctx["date"], "store": st["name"]}),
+                })
+        else:
+            db_row = conn.execute(
+                "SELECT code,name,region,direct_order,supervisor,active FROM stores WHERE upper(trim(code)) IN (?,?) LIMIT 1",
+                (canon_code, raw_code),
+            ).fetchone()
+            eff_code = str((db_row["code"] if db_row else "") or canon_code or raw_code).strip().upper()
+            eff_name = str(sg_detail.get("name") or (db_row["name"] if db_row else "") or eff_code).strip()
+            eff_region = str(sg_detail.get("region") or (db_row["region"] if db_row else "") or "").strip()
+            eff_sup = str(sg_detail.get("supervisor_name") or (db_row["supervisor"] if db_row else "") or "").strip()
+            eff_type = str(sg_detail.get("store_type") or ("直营店" if (db_row and db_row["direct_order"]) else "")).strip()
+            eff_func = str(sg_detail.get("store_func") or "").strip()
+            eff_status = str(sg_detail.get("status") or ("retired" if (db_row and not db_row["active"]) else "")).strip()
+            st = {
+                "code": eff_code,
+                "name": eff_name,
+                "region": eff_region,
+                "direct": bool(eff_type == "直营店" or (db_row and db_row["direct_order"])),
+                "supervisor": eff_sup,
+                "store_type": eff_type,
+                "store_func": eff_func,
+                "status": eff_status,
+                "pending_exclude": 0,
+                "has_metrics": False,
+            }
+
         apps = []
-        for r in ex_mod.list_exemptions(conn, store=st["name"], limit=200):
+        app_lookup_store = st["name"] if st["name"] != st["code"] else ""
+        ex_rows = ex_mod.list_exemptions(conn, store=app_lookup_store, limit=200) if app_lookup_store else []
+        if not ex_rows and st["code"]:
+            ex_rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM exemptions WHERE upper(trim(COALESCE(store_code,'')))=? ORDER BY id DESC LIMIT 200",
+                    (st["code"],),
+                )
+            ]
+        for r in ex_rows:
             if r["status"] in ("withdrawn",):
                 continue
             r = mask_exemption_row(r)
             r["vin_show"] = r["vin"]
             r["ind_cn"] = "整车（所有指标）" if r["indicator"] == ex_mod.EXCLUDE_ALL else ex_mod.INDICATORS[r["indicator"]].title
             apps.append(r)
+
+        store_cross_links = entity_links_mod.build_store_cross_links(
+            st["code"],
+            current_system="report",
+            host_header=host,
+        )
         entity_ctx = entity_links_mod.build_template_helpers(
             request,
             vins=[a.get("vin_show") for a in apps],
             enabled=True,
+            conn=conn,
+            date=ctx["date"],
         )
         return _TPL.TemplateResponse(request, "store_detail.html", {
-            **ctx, **entity_ctx, "st": st, "inds": inds, "apps": apps, "status_cn": ex_mod.STATUS_CN, "kind_cn": ex_mod.KIND_CN,
-            "spare_url": "/tables/spare-parts?" + urlencode({"date": ctx["date"], "q": st["name"]})})
+            **ctx, **entity_ctx, "st": st, "inds": inds, "apps": apps,
+            "store_cross_links": store_cross_links,
+            "status_cn": ex_mod.STATUS_CN, "kind_cn": ex_mod.KIND_CN,
+            "spare_url": "/tables/spare-parts?" + urlencode({"date": ctx["date"], "q": st["name"]}) if ctx["date"] else "/tables/spare-parts"})
 
     @app.get("/data/{key}", response_class=HTMLResponse)
     def data_page(key: str, request: Request, date: str | None = None, q: str = "", region: str = "", store: str = "",
@@ -681,6 +753,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             vins=page_vins,
             owner_ids=page_oids,
             enabled=True,
+            conn=conn,
+            date=ctx["date"],
         )
         resp = _TPL.TemplateResponse(request, "data.html", {
             **ctx, **entity_ctx, "ds": ds, "cols": cols, "rows": rows, "total": total, "page": page, "pages": pages, "size": size,
@@ -1196,6 +1270,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             request,
             vins=ex_vins,
             enabled=True,
+            conn=conn,
+            date=ctx["date"],
         )
         return _TPL.TemplateResponse(request, "exemption_new.html", {
             **ctx, **entity_ctx, "has_owner_col": entity_links_mod.cols_have_owner_link_col(cols), "region": region, "regions": regions(conn), "stores_list": stores_of(conn, region), "my_rows": mine, "req_kind": "exempt", "status_cn": ex_mod.STATUS_CN, "indicator": indicator, "kind": "exempt", "kind_cn": ex_mod.KIND_CN, "inds": ex_mod.INDICATORS, "ind": ex_mod.INDICATORS[indicator], "cands": cands, "q": q,
@@ -1218,6 +1294,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             request,
             vins=excl_vins,
             enabled=True,
+            conn=conn,
+            date=ctx["date"],
         )
         return _TPL.TemplateResponse(request, "exclusion_new.html", {
             **ctx, **entity_ctx, "region": region, "regions": regions(conn), "stores_list": stores_of(conn, region), "my_rows": mine, "req_kind": "exclude",
@@ -1324,6 +1402,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             request,
             vins=[r.get("vin") for r in rows],
             enabled=True,
+            conn=conn,
         )
         return page(request, "exemption_mine.html", conn, user, rows=rows, msg=msg, err=err, status_cn=ex_mod.STATUS_CN, inds=ex_mod.INDICATORS,
                     kind_cn=ex_mod.KIND_CN, status=status, indicator=indicator, kind=kind, q=q, date_from=date_from, date_to=date_to,
@@ -1366,6 +1445,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             request,
             vins=[r.get("vin") for r in rows],
             enabled=True,
+            conn=conn,
         )
         return page(request, "admin_exemptions.html", conn, user, rows=rows, msg=msg, err=err, status=status, indicator=indicator, kind=kind, kind_cn=ex_mod.KIND_CN,
                     q=q, requester=requester, store=store, region=region, date_from=date_from, date_to=date_to, regions=regions(conn), stores_list=stores_of(conn, region),
@@ -1424,6 +1504,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             request,
             vins=[r_dict.get("vin")],
             enabled=True,
+            conn=conn,
         )
         log_rows = [mask_exemption_log_row(x) for x in ex_mod.history(conn, ex_id)]
         return page(request, "admin_exemption_detail.html", conn, user, r=r_dict, log=log_rows,

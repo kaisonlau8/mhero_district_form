@@ -5,13 +5,28 @@
 <header class="ant-page-header">
   <div class="ant-page-header-heading">
     <h1>{{ st.name }}</h1>
-    <div class="ant-page-header-meta">{{ st.code }} · {{ st.region or '无区域' }}{% if st.direct %} · <span class="ant-tag ant-tag-success">直营</span>{% endif %}{% if st.supervisor %} · 督导 {{ st.supervisor }}{% endif %} · 快照 {{ date }}</div>
+    <div class="ant-page-header-meta">{{ st.code }} · {{ st.region or '无区域' }}{% if st.store_type %} · <span class="ant-tag {{ 'ant-tag-success' if st.store_type == '直营店' else '' }}">{{ st.store_type }}</span>{% elif st.direct %} · <span class="ant-tag ant-tag-success">直营店</span>{% endif %}{% if st.store_func %} · <span class="ant-tag ant-tag-processing">{{ st.store_func }}</span>{% endif %}{% if st.status == 'retired' %} · <span class="ant-tag ant-tag-warning">已退网</span>{% endif %}{% if st.supervisor %} · 督导 {{ st.supervisor }}{% endif %}{% if date %} · 快照 {{ date }}{% endif %}</div>
   </div>
+  {% if st.has_metrics %}
   <div class="ant-page-header-actions">
     {% set xl_url = "/export/stores/" ~ st.code ~ ".xlsx?date=" ~ date %}{% set xl_fixed = true %}{% include "_export_btn.html" %}
   </div>
+  {% endif %}
 </header>
 
+{% if store_cross_links %}
+<nav class="store-cross-nav" aria-label="单店跨系统切换">
+  {% for lk in store_cross_links %}
+    {% if lk.active %}
+      <span class="store-cross-item is-active" aria-current="page">{{ lk.short_label or lk.label }}</span>
+    {% else %}
+      <a class="store-cross-item" href="{{ lk.url }}" data-ds-link="off">{{ lk.short_label or lk.label }}</a>
+    {% endif %}
+  {% endfor %}
+</nav>
+{% endif %}
+
+{% if st.has_metrics %}
 <div class="sheet" data-ds-summary><table class="xl" id="dt">
   <thead><tr><th style="text-align:left">指标</th><th>分母</th><th>分子</th><th>完成率</th><th>全国名次</th><th>已修正</th><th>已剔除</th><th>待审批申请</th><th>操作</th></tr></thead>
   <tbody>
@@ -34,7 +49,20 @@
   <p class="legend">已修正 = 已批准、真正把「否」改成「是」的车辆行数（已计入分子）；已剔除 = 被扣除出分子分母的行数（规则=剔除规则命中 / 无区域=DMS 导出无区域 / 整车=已批准的整车剔除）。整车待审批剔除：{{ st.pending_exclude }} 辆（未生效）。</p>
   </div>
 </details>
+{% else %}
+<div class="ant-card">
+  <div class="ant-card-body">
+    <div class="ant-empty">
+      <div class="ant-empty-image"><svg class="ai" aria-hidden="true"><use href="#i-inbox"/></svg></div>
+      <div class="ant-empty-title">当前快照暂无本店指标数据</div>
+      <div class="ant-empty-desc">可通过上方业务切换栏查看本店在其他系统的档案与记录。</div>
+      <div class="ant-empty-actions"><a class="ant-btn ant-btn-sm" href="/stores">返回门店指标列表</a></div>
+    </div>
+  </div>
+</div>
+{% endif %}
 
+{% if st.has_metrics or apps %}
 <div class="ant-card ant-mt-2">
   <div class="ant-card-head"><h2 class="ant-card-head-title">本店的修正 / 剔除申请</h2></div>
   <div class="ant-card-body">
@@ -42,4 +70,5 @@
   {% for a in apps %}<tr><td>#{{ a.id }}</td><td>{{ kind_cn.get(a.kind, a.kind) }}</td><td>{{ a.ind_cn }}</td><td>{{ vin_cell(a.vin_show) }}</td><td style="white-space:normal">{{ a.reason }}</td><td>{{ person_name(a.requested_by) }}</td><td>{{ a.requested_at }}</td><td><span class="ant-tag {{ {'pending':'ant-tag-warning','approved':'ant-tag-success','rejected':'ant-tag-error'}.get(a.status,'ant-tag') }}">{{ status_cn.get(a.status, a.status) }}</span></td><td style="white-space:normal">{{ a.review_comment or '' }}</td></tr>
   {% else %}<tr><td colspan="9"><div class="ant-empty"><div class="ant-empty-image"><svg class="ai" aria-hidden="true"><use href="#i-inbox"/></svg></div><div class="ant-empty-title">本店暂无申请</div><div class="ant-empty-desc">督导可在「督导申请」菜单提交修正结果或剔除申请。</div></div></td></tr>{% endfor %}</tbody></table></div></div>
 </div>
+{% endif %}
 {% endblock %}

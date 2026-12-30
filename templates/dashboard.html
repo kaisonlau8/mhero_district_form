@@ -48,6 +48,7 @@
     <button class="btn btn-outline" id="btn-sync-reminders" type="button" onclick="triggerHubSync('maintenance_reminders')">同步保养提醒任务</button>
     <button class="btn btn-outline" id="btn-sync-accident" type="button" onclick="triggerHubSync('accident_repair_orders')">同步事故维修工单</button>
     {% if can_edit %}<button class="btn btn-outline" id="btn-open-owner-import" type="button" onclick="openOwnerImportModal()"><svg class="ai" aria-hidden="true"><use href="#i-upload"/></svg>导入本地表格</button>{% endif %}
+    <a class="btn btn-outline" id="link-stores-archive" href="{{ stores_archive_url }}" target="_blank" rel="noopener" data-ds-link="off">门店档案底表</a>
   </div>
   <div class="tw ant-table-wrap">
     <table>

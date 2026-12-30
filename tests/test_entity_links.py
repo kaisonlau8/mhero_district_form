@@ -186,7 +186,7 @@ def test_reportdb_all_pages_render_vehicle_and_owner_deep_links(tmp_path, monkey
 
     base = "https://sso-after-sales.m-hero.com/segments"
 
-    # 1) /data/task（有 VIN、车主名称、用车人名称三列，严守人车分离）
+    # 1) /data/task（有 VIN、车主名称、用车人名称三列，严守人车分离；门店名称直链 /stores/S001）
     r_task = cli.get("/data/task")
     assert r_task.status_code == 200
     html_task = r_task.text
@@ -195,30 +195,51 @@ def test_reportdb_all_pages_render_vehicle_and_owner_deep_links(tmp_path, monkey
     assert f'href="{base}/vehicles/LDP91700000000002" target="_blank" rel="noopener" data-ds-link="off">LDP91700000000002</a>' in html_task
     assert f'href="{base}/owners/CUST-0002" target="_blank" rel="noopener" data-ds-link="off">测试车主乙</a>' in html_task
     assert f'href="{base}/owners/USER-0002" target="_blank" rel="noopener" data-ds-link="off">测试用车人乙</a>' in html_task
+    assert 'href="/stores/S001?date=2026-12-30" data-ds-link="off">武汉测试中心</a>' in html_task
     assert 'class="entity-owner-chip"' not in html_task, "有独立车主/用车人列时不重复渲染 VIN 旁车主芯片"
 
-    # 2) /data/first-service（仅 VIN 列：命中档案时展示 VIN 直链 + 紧凑车主芯片；未命中仅展示 VIN 直链）
+    # 2) /data/first-service（仅 VIN 列：命中档案时展示 VIN 直链 + 紧凑车主芯片；未命中仅展示 VIN 直链；门店名直链 /stores/S001）
     r_fs = cli.get("/data/first-service")
     assert r_fs.status_code == 200
     html_fs = r_fs.text
     assert f'href="{base}/vehicles/LDP91700000000001" target="_blank" rel="noopener" data-ds-link="off">LDP91700000000001</a>' in html_fs
     assert f'class="entity-owner-chip" href="{base}/owners/CUST-0001" target="_blank" rel="noopener" data-ds-link="off" title="查看车主档案">测试车主甲</a>' in html_fs
     assert f'href="{base}/vehicles/LDP91700000009999" target="_blank" rel="noopener" data-ds-link="off">LDP91700000009999</a>' in html_fs
+    assert 'href="/stores/S001?date=2026-12-30" data-ds-link="off">武汉测试中心</a>' in html_fs
 
-    # 3) /stores/S001（store_detail.html）
-    r_st = cli.get("/stores/S001")
+    # 3) /stores/S001（store_detail.html）：含 7 系统单店切换栏 + VIN/车主直链
+    r_st = cli.get("/stores/S001", headers={"X-Forwarded-Host": "sso-after-sales.m-hero.com"})
     assert r_st.status_code == 200
     assert "<th data-card-title>VIN</th>" in r_st.text
+    assert 'class="store-cross-nav"' in r_st.text
+    for expected_cross in (
+        "https://sso-after-sales.m-hero.com/segments/stores/S001",
+        "https://sso-after-sales.m-hero.com/contacts/stores/S001",
+        "https://sso-after-sales.m-hero.com/timeout/stores/S001",
+        "https://sso-after-sales.m-hero.com/nss/stores/S001",
+        "https://sso-after-sales.m-hero.com/accident/stores/S001",
+        "https://sso-after-sales.m-hero.com/vip/stores/S001",
+    ):
+        assert f'href="{expected_cross}"' in r_st.text, expected_cross
+    assert '<span class="store-cross-item is-active" aria-current="page">区域报表</span>' in r_st.text
     assert f'href="{base}/vehicles/LDP91700000000001"' in r_st.text
     assert f'href="{base}/owners/CUST-0001"' in r_st.text
 
-    # 4) /exemptions/new（exemption_new.html + _my_requests.html）— 严格保护 <th>VIN</th> 纯文本供冻结列脚本匹配
+    # 3b) 未知/新开/已退网门店返回 HTTP 200 友好空态页并保留 7 系统切换栏
+    r_empty_st = cli.get("/stores/NEW999", headers={"X-Forwarded-Host": "sso-after-sales.m-hero.com"})
+    assert r_empty_st.status_code == 200
+    assert "当前快照暂无本店指标数据" in r_empty_st.text
+    assert 'href="https://sso-after-sales.m-hero.com/segments/stores/NEW999"' in r_empty_st.text
+    assert 'href="https://sso-after-sales.m-hero.com/contacts/stores/NEW999"' in r_empty_st.text
+
+    # 4) /exemptions/new（exemption_new.html + _my_requests.html）— 严格保护 <th>VIN</th> 纯文本供冻结列脚本匹配，同时门店名直链 /stores/S001
     r_en = cli.get("/exemptions/new?indicator=first_service")
     assert r_en.status_code == 200
     assert '<th class="nosort" data-card-title>VIN</th>' in r_en.text
     assert "h.textContent.trim()" in r_en.text
     assert f'href="{base}/vehicles/LDP91700000000001"' in r_en.text
     assert f'href="{base}/owners/CUST-0001"' in r_en.text
+    assert 'href="/stores/S001?date=2026-12-30" data-ds-link="off">武汉测试中心</a>' in r_en.text
 
     # 5) /exclusions/new（exclusion_new.html + _my_requests.html）
     r_xn = cli.get("/exclusions/new")
@@ -228,18 +249,21 @@ def test_reportdb_all_pages_render_vehicle_and_owner_deep_links(tmp_path, monkey
     assert f'href="{base}/owners/CUST-0001"' in r_xn.text
     assert f'href="{base}/vehicles/LDP91700000000002"' in r_xn.text
     assert f'href="{base}/owners/CUST-0002"' in r_xn.text
+    assert 'href="/stores/S001?date=2026-12-30" data-ds-link="off">武汉测试中心</a>' in r_xn.text
 
     # 6) /exemptions/mine（exemption_mine.html）
     r_em = cli.get("/exemptions/mine")
     assert r_em.status_code == 200
     assert f'href="{base}/vehicles/LDP91700000000001"' in r_em.text
     assert f'href="{base}/owners/CUST-0001"' in r_em.text
+    assert 'href="/stores/S001" data-ds-link="off">武汉测试中心</a>' in r_em.text
 
     # 7) /admin/exemptions（admin_exemptions.html）
     r_ae = cli.get("/admin/exemptions")
     assert r_ae.status_code == 200
     assert f'href="{base}/vehicles/LDP91700000000001"' in r_ae.text
     assert f'href="{base}/owners/CUST-0001"' in r_ae.text
+    assert 'href="/stores/S001" data-ds-link="off">武汉测试中心</a>' in r_ae.text
 
     # 8) /admin/exemptions/1（admin_exemption_detail.html）
     r_ad = cli.get("/admin/exemptions/1")
@@ -247,6 +271,7 @@ def test_reportdb_all_pages_render_vehicle_and_owner_deep_links(tmp_path, monkey
     assert f'href="{base}/vehicles/LDP91700000000001" target="_blank" rel="noopener" data-ds-link="off"><b>LDP91700000000001</b></a>' in r_ad.text
     assert "车主档案" in r_ad.text
     assert f'href="{base}/owners/CUST-0001" target="_blank" rel="noopener" data-ds-link="off">测试车主甲</a>' in r_ad.text
+    assert 'href="/stores/S001" data-ds-link="off">武汉测试中心</a>' in r_ad.text
     assert "鄂A00001" in r_ad.text
 
 
@@ -290,6 +315,7 @@ def test_dms_console_catalog_has_owner_and_vehicle_archive_links(monkeypatch):
     r_home = client.get("/", headers={"X-Forwarded-Host": "sso-after-sales.m-hero.com"})
     assert r_home.status_code == 200
     html = r_home.get_data(as_text=True)
+    assert 'href="https://sso-after-sales.m-hero.com/segments/stores" target="_blank" rel="noopener" data-ds-link="off">门店档案底表</a>' in html
     assert 'href="https://sso-after-sales.m-hero.com/segments/vehicles" target="_blank" rel="noopener" data-ds-link="off">车辆档案底表</a>' in html
     assert 'href="https://sso-after-sales.m-hero.com/segments/owners" target="_blank" rel="noopener" data-ds-link="off">车主档案底表</a>' in html
     assert 'class="ant-page-header-sub"' not in html
@@ -298,7 +324,12 @@ def test_dms_console_catalog_has_owner_and_vehicle_archive_links(monkeypatch):
         resp = client.get(endpoint, headers={"X-Forwarded-Host": "sso-after-sales.m-hero.com"})
         assert resp.status_code == 200
         payload = resp.get_json()
-        items = payload["catalog"]["items"] if endpoint == "/api/status" else payload["items"]
+        cat_obj = payload["catalog"] if endpoint == "/api/status" else payload
+        items = cat_obj["items"]
+        assert any(
+            s["label"] == "门店档案底表" and s["url"] == "https://sso-after-sales.m-hero.com/segments/stores"
+            for s in (cat_obj.get("archive_shortcuts") or [])
+        )
         by_id = {it["id"]: it for it in items}
         assert by_id["owner_vehicle_files"]["archive_links"] == [
             {"label": "车辆档案底表", "url": "https://sso-after-sales.m-hero.com/segments/vehicles"}
@@ -315,6 +346,69 @@ def test_dms_console_catalog_has_owner_and_vehicle_archive_links(monkeypatch):
     monkeypatch.setenv("MHERO_GROUPS_URL", "http://127.0.0.1:9016")
     r_local = client.get("/api/status", headers={"Host": "127.0.0.1:9003"})
     assert r_local.status_code == 200
-    by_id_local = {it["id"]: it for it in r_local.get_json()["catalog"]["items"]}
+    cat_local = r_local.get_json()["catalog"]
+    by_id_local = {it["id"]: it for it in cat_local["items"]}
     assert by_id_local["owner_vehicle_files"]["archive_links"][0]["url"] == "http://127.0.0.1:9016/vehicles"
     assert by_id_local["owner_customer_info"]["archive_links"][0]["url"] == "http://127.0.0.1:9016/owners"
+    assert any(
+        s["label"] == "门店档案底表" and s["url"] == "http://127.0.0.1:9016/stores"
+        for s in (cat_local.get("archive_shortcuts") or [])
+    )
+
+
+def test_store_detail_tags_and_alias_store_name_resolution(tmp_path, monkeypatch):
+    import json
+    from reportdb import entity_links
+
+    # 1) 通过 store_groups 快照注入门店类型（直营店/代理店）、门店功能与旧店别名
+    sg_path = tmp_path / "store_groups.json"
+    sg_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "version": 1,
+                "stores": [
+                    {
+                        "code": "S001",
+                        "name": "武汉测试中心",
+                        "region": "华中",
+                        "status": "active",
+                        "store_type": "代理店",
+                        "store_func": "用户中心",
+                        "aliases": ["武汉旧别名店"],
+                    }
+                ],
+                "store_mappings": {
+                    "武汉旧别名店": {
+                        "raw_code": "OLD001",
+                        "target_code": "S001",
+                        "target_name": "武汉测试中心",
+                        "region": "华中",
+                        "status": "mapped",
+                    }
+                },
+                "segments": [],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MHERO_GROUPS_EXPORT_PATH", str(sg_path))
+    monkeypatch.delenv("MHERO_GROUPS_DISABLE", raising=False)
+    monkeypatch.delenv("MHERO_GROUPS_DB_PATH", raising=False)
+    import mhero_auth.store_groups as sg_mod
+    sg_mod.reset_cache()
+
+    # 通过旧店名（无 store_code）反查标准编码 S001
+    assert entity_links.resolve_canonical_store_code("", "武汉旧别名店") == "S001"
+
+    app = _seed_report_db(tmp_path)
+    cli = TestClient(app)
+    _login_report(cli, "boss", "boss-password-1")
+
+    r = cli.get("/stores/S001", headers={"X-Forwarded-Host": "sso-after-sales.m-hero.com"})
+    assert r.status_code == 200
+    assert "代理店" in r.text
+    assert "用户中心" in r.text
+    assert 'class="store-cross-nav"' in r.text
+

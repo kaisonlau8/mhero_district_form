@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_entity_links.html" import store_cell with context %}
 {% block body %}
 <header class="ant-page-header">
   <div class="ant-page-header-heading">
@@ -18,7 +19,7 @@
     <div class="ant-descriptions-item"><span class="ant-descriptions-item-label">VIN</span><span class="ant-descriptions-item-content">{% if _vu %}<a class="entity-link" href="{{ _vu }}" target="_blank" rel="noopener" data-ds-link="off"><b>{{ r.vin }}</b></a>{% else %}<b>{{ r.vin }}</b>{% endif %}</span></div>
     {% if _ei and _ei.owner_url %}<div class="ant-descriptions-item"><span class="ant-descriptions-item-label">车主档案</span><span class="ant-descriptions-item-content"><a class="entity-link" href="{{ _ei.owner_url }}" target="_blank" rel="noopener" data-ds-link="off">{{ _ei.primary_person_name or _ei.primary_person_id or '查看车主档案' }}</a>{% if _ei.plate %} <span class="muted">（{{ _ei.plate }}）</span>{% endif %}</span></div>{% endif %}
     <div class="ant-descriptions-item"><span class="ant-descriptions-item-label">指标</span><span class="ant-descriptions-item-content">{{ inds[r.indicator].title if r.indicator in inds else "全部指标（整车）" }}</span></div>
-    <div class="ant-descriptions-item"><span class="ant-descriptions-item-label">门店</span><span class="ant-descriptions-item-content">{{ r.store_name }}（{{ r.region or '-' }}）</span></div>
+    <div class="ant-descriptions-item"><span class="ant-descriptions-item-label">门店</span><span class="ant-descriptions-item-content">{{ store_cell(r.store_code, r.store_name) }}（{{ r.region or '-' }}）</span></div>
     <div class="ant-descriptions-item"><span class="ant-descriptions-item-label">原因</span><span class="ant-descriptions-item-content">{{ r.reason_category }}：{{ r.reason }}{% if r.evidence %} · 证据：{{ r.evidence }}{% endif %}</span></div>
     <div class="ant-descriptions-item"><span class="ant-descriptions-item-label">申请</span><span class="ant-descriptions-item-content">{{ person_name(r.requested_by) }} {{ r.requested_at }}（快照 {{ r.request_snapshot }}）</span></div>
     {% if r.reviewed_by %}<div class="ant-descriptions-item"><span class="ant-descriptions-item-label">审批</span><span class="ant-descriptions-item-content">{{ person_name(r.reviewed_by) }} {{ r.reviewed_at }} {{ r.review_comment or '' }}</span></div>{% endif %}

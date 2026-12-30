@@ -990,9 +990,11 @@ def _segments_base_for_request() -> str:
 
 def _attach_catalog_archive_links(catalog: dict[str, Any]) -> dict[str, Any]:
     seg_base = _segments_base_for_request()
+    stores_url = f"{seg_base}/stores"
     vehicles_url = f"{seg_base}/vehicles"
     owners_url = f"{seg_base}/owners"
     link_map = {
+        "store_regions": [{"label": "门店档案底表", "url": stores_url}],
         "owner_vehicle_files": [{"label": "车辆档案底表", "url": vehicles_url}],
         "owner_customer_info": [{"label": "车主档案底表", "url": owners_url}],
         "owner_customer_vehicles": [
@@ -1007,6 +1009,11 @@ def _attach_catalog_archive_links(catalog: dict[str, Any]) -> dict[str, Any]:
                 links = link_map.get(str(item.get("id") or ""))
                 if links:
                     item["archive_links"] = [dict(x) for x in links]
+    catalog["archive_shortcuts"] = [
+        {"id": "stores", "label": "门店档案底表", "url": stores_url},
+        {"id": "owners", "label": "车主档案底表", "url": owners_url},
+        {"id": "vehicles", "label": "车辆档案底表", "url": vehicles_url},
+    ]
     return catalog
 
 
@@ -1019,6 +1026,7 @@ def index():
         _ensure_keepalive_process(allow_launch_browser=False)
     keepalive_info = _get_keepalive_info(state)
     catalog = _attach_catalog_archive_links(load_catalog(plugin_root=PLUGIN_ROOT, dashboard_only=True))
+    seg_base = _segments_base_for_request()
     return render_template(
         "dashboard.html",
         browser=state or None,
@@ -1027,6 +1035,9 @@ def index():
         keepalive_info=keepalive_info,
         available_browsers=_detect_available_browsers(),
         catalog_items=catalog["items"],
+        stores_archive_url=f"{seg_base}/stores",
+        owners_archive_url=f"{seg_base}/owners",
+        vehicles_archive_url=f"{seg_base}/vehicles",
         year=int(settings["year"]),
         quarter=int(settings["quarter"]),
         notify_feishu=bool(notify_summary["sync_completed_enabled"]),
