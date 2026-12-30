@@ -632,8 +632,10 @@ def pending_count(conn) -> int:
     return conn.execute("SELECT COUNT(*) FROM exemptions WHERE status='pending'").fetchone()[0]
 
 
-def export_xlsx(rows: list[dict]) -> bytes:
+def export_xlsx(rows: list[dict], *, name_map: dict[str, str] | None = None) -> bytes:
     from openpyxl import Workbook
+    from . import recipients as recip_mod
+    from .masking import mask_phone, mask_sensitive_text
 
     wb = Workbook()
     ws = wb.active
@@ -641,10 +643,36 @@ def export_xlsx(rows: list[dict]) -> bytes:
     heads = ["编号", "类型", "VIN", "指标", "门店", "区域", "原因类别", "理由", "证据说明", "申请人", "申请时间", "状态", "审批人", "审批时间",
              "审批意见", "生效日期", "到期日期"]
     ws.append(heads)
+
+    def _actor(val):
+        if not val:
+            return ""
+        if name_map:
+            resolved = recip_mod.resolve_person_name(val, username=str(val), name_map=name_map, fallback="")
+            if resolved:
+                return mask_sensitive_text(resolved)
+        return mask_phone(val)
+
     for r in rows:
-        ws.append([r["id"], KIND_CN.get(r["kind"], r["kind"]), r["vin"], indicator_title(r["indicator"]), r["store_name"], r["region"], r["reason_category"], r["reason"],
-                   r["evidence"], r["requested_by"], r["requested_at"], STATUS_CN.get(r["status"], r["status"]), r["reviewed_by"],
-                   r["reviewed_at"], r["review_comment"], r["effective_from"], r["expires_at"]])
+        ws.append([
+            r["id"],
+            KIND_CN.get(r["kind"], r["kind"]),
+            r["vin"],
+            indicator_title(r["indicator"]),
+            r["store_name"],
+            r["region"],
+            mask_sensitive_text(r["reason_category"]),
+            mask_sensitive_text(r["reason"]),
+            mask_sensitive_text(r["evidence"]),
+            _actor(r["requested_by"]),
+            r["requested_at"],
+            STATUS_CN.get(r["status"], r["status"]),
+            _actor(r["reviewed_by"]),
+            r["reviewed_at"],
+            mask_sensitive_text(r["review_comment"]),
+            r["effective_from"],
+            r["expires_at"],
+        ])
     b = io.BytesIO()
     wb.save(b)
     return b.getvalue()

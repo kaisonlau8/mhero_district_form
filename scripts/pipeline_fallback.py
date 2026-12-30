@@ -10,8 +10,25 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 from pathlib import Path
 from typing import Any, Callable, Optional
+
+try:
+    from mhero_auth.privacy import mask_sensitive_text as _mask_sensitive_text
+except ImportError:  # pragma: no cover
+    _FB_PHONE_RE = re.compile(
+        r"(?<![0-9A-Za-z])(?:\(\+?86\)\s*|\+?86[\s-]?)?(1[3-9]\d)[\s-]?\d{4}[\s-]?(\d{4})(?![0-9A-Za-z])"
+    )
+    _FB_ID_RE = re.compile(
+        r"(?<![0-9A-Za-z])([1-9]\d{5})((?:18|19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))(\d{3}[\dXx])(?![0-9A-Za-z])"
+    )
+
+    def _mask_sensitive_text(value: Any) -> str:
+        if value is None:
+            return ""
+        s = _FB_ID_RE.sub(r"\1********\3", str(value))
+        return _FB_PHONE_RE.sub(r"\1****\2", s)
 
 MAX_ATTEMPTS_CAP = 3
 _AUTO_LOGIN_MODULES: dict[str, Any] = {}
@@ -67,11 +84,14 @@ _AUTH_MARKERS = (
 
 
 def redact_text(text: str) -> str:
-    """Drop a leaked DMS password. Empty values are ignored."""
+    """Drop a leaked DMS password and mask 11-digit mobile numbers & 18-digit ID card numbers."""
+    if not text:
+        return ""
+    s = str(text)
     secret = os.environ.get("DMS_LOGIN_PASSWORD") or ""
-    if len(secret) >= 4 and secret in text:
-        text = text.replace(secret, "***")
-    return text
+    if len(secret) >= 4 and secret in s:
+        s = s.replace(secret, "***")
+    return _mask_sensitive_text(s)
 
 
 def format_crawl_error(exc: BaseException) -> str:

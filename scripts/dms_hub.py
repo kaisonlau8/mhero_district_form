@@ -667,7 +667,7 @@ def load_catalog(
             "syncable": bool(spec["syncable"]),
             "cadence": str(spec.get("cadence") or "daily"),
             "schedule_hint": str(spec.get("schedule_hint") or "每日"),
-            "last_error": str(meta.get("last_error") or ""),
+            "last_error": redact_text(str(meta.get("last_error") or "")),
         }
         items.append(item)
         by_id[ds_id] = item
@@ -758,7 +758,7 @@ def parse_maintenance_reminders_xlsx(xlsx_path: str | Path) -> list[dict[str, An
                     task[key] = _cell_datetime_str(raw)
                 else:
                     task[key] = _cell_str(raw)
-            tasks.append(apply_store_groups_to_record(task))
+            tasks.append(_sanitize_maintenance_record(apply_store_groups_to_record(task)))
         return tasks
     finally:
         wb.close()
@@ -847,10 +847,10 @@ def parse_accident_orders_xlsx(
                     "days_in_shop": days_in_shop,
                     "is_qc_completed": not in_prog,
                     "sender_name": _cell_str(row_dict.get("送修人")),
-                    "sender_phone": _cell_str(row_dict.get("送修人电话")),
+                    "sender_phone": _mask_phone_val(_cell_str(row_dict.get("送修人电话"))),
                 }
             )
-        records = apply_store_groups_to_records(records)
+        records = [_sanitize_accident_record(r) for r in apply_store_groups_to_records(records)]
     finally:
         wb.close()
 
@@ -1001,8 +1001,71 @@ def _mobile_sha256(value: Any) -> str:
     return hashlib.sha256(digits.encode("utf-8")).hexdigest() if digits else ""
 
 
+def _mask_phone_val(value: Any) -> str:
+    if value is None:
+        return ""
+    s = str(value).strip()
+    if not s:
+        return ""
+    try:
+        from mhero_auth.privacy import mask_phone as _mp
+
+        return _mp(s)
+    except ImportError:
+        return redact_text(s)
+
+
+def _mask_text_val(value: Any) -> str:
+    if value is None:
+        return ""
+    s = str(value)
+    if not s:
+        return ""
+    try:
+        from mhero_auth.privacy import mask_sensitive_text as _mst
+
+        return _mst(s)
+    except ImportError:
+        return redact_text(s)
+
+
+def _sanitize_maintenance_record(record: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(record, dict):
+        return record
+    item = dict(record)
+    for k in ("driver_phone", "owner_phone", "user_phone"):
+        if k in item and item[k]:
+            item[k] = _mask_phone_val(item[k])
+    for k, val in list(item.items()):
+        if isinstance(val, str) and val and k not in ("driver_phone", "owner_phone", "user_phone"):
+            item[k] = _mask_text_val(val)
+    return item
+
+
+def _sanitize_accident_record(record: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(record, dict):
+        return record
+    item = dict(record)
+    if item.get("sender_phone"):
+        item["sender_phone"] = _mask_phone_val(item["sender_phone"])
+    for k, val in list(item.items()):
+        if isinstance(val, str) and val and k != "sender_phone":
+            item[k] = _mask_text_val(val)
+    return item
+
+
+def _sanitize_owner_vf_record(record: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(record, dict):
+        return record
+    item = dict(record)
+    for k, val in list(item.items()):
+        if isinstance(val, str) and val:
+            item[k] = _mask_text_val(val)
+    return item
+
+
 def _sanitize_owner_cv_record_phones(record: dict[str, Any]) -> dict[str, Any]:
-    """确保客户车辆关系 JSON 记录绝不落盘或返回 11 位明文手机号（仅保留不可逆 SHA-256 哈希）。"""
+    """确保客户车辆关系 JSON 记录绝不落盘或返回 11 位明文手机号或 18 位明文身份证号（仅保留不可逆 SHA-256 哈希）。"""
     if not isinstance(record, dict):
         return record
     item = dict(record)
@@ -1017,20 +1080,29 @@ def _sanitize_owner_cv_record_phones(record: dict[str, Any]) -> dict[str, Any]:
     if raw_driver_phone is not None and _normalize_plain_mobile(raw_driver_phone):
         item["driver_phone_sha256"] = _mobile_sha256(raw_driver_phone)
         item["driver_phone"] = ""
+    elif isinstance(raw_driver_phone, str) and raw_driver_phone:
+        item["driver_phone"] = _mask_phone_val(raw_driver_phone)
+    for k, val in list(item.items()):
+        if isinstance(val, str) and val and not k.endswith("_sha256"):
+            item[k] = _mask_text_val(val)
     return item
 
 
 def _sanitize_owner_ci_record_phones(record: dict[str, Any]) -> dict[str, Any]:
-    """确保客户信息 JSON 记录绝不落盘或返回 11 位明文手机号。"""
+    """确保客户信息 JSON 记录绝不落盘或返回 11 位明文手机号或 18 位明文身份证号。"""
     if not isinstance(record, dict):
         return record
-    raw_phone = record.get("phone")
+    item = dict(record)
+    raw_phone = item.get("phone")
     if raw_phone is not None and _normalize_plain_mobile(raw_phone):
-        item = dict(record)
         item["phone_sha256"] = _mobile_sha256(raw_phone)
         item["phone"] = ""
-        return item
-    return record
+    elif isinstance(raw_phone, str) and raw_phone:
+        item["phone"] = _mask_phone_val(raw_phone)
+    for k, val in list(item.items()):
+        if isinstance(val, str) and val and not k.endswith("_sha256"):
+            item[k] = _mask_text_val(val)
+    return item
 
 
 def _clean_date_str(value: Any) -> str:
@@ -1755,14 +1827,18 @@ def read_dataset_json(
             return None
         payload = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(payload, dict):
-            if dataset_id in {"maintenance_reminders", "accident_repair_orders"} and isinstance(payload.get("records"), list):
-                if _sg_available():
-                    payload = dict(payload)
-                    payload["records"] = apply_store_groups_to_records(payload["records"])
+            if dataset_id == "maintenance_reminders" and isinstance(payload.get("records"), list):
+                payload = dict(payload)
+                recs = apply_store_groups_to_records(payload["records"]) if _sg_available() else list(payload["records"])
+                payload["records"] = [_sanitize_maintenance_record(r) for r in recs]
+            elif dataset_id == "accident_repair_orders" and isinstance(payload.get("records"), list):
+                payload = dict(payload)
+                recs = apply_store_groups_to_records(payload["records"]) if _sg_available() else list(payload["records"])
+                payload["records"] = [_sanitize_accident_record(r) for r in recs]
             elif dataset_id == "owner_vehicle_files" and isinstance(payload.get("records"), list):
-                if _sg_available():
-                    payload = dict(payload)
-                    payload["records"] = apply_store_groups_to_owner_vehicle_records(payload["records"])
+                payload = dict(payload)
+                recs = apply_store_groups_to_owner_vehicle_records(payload["records"]) if _sg_available() else list(payload["records"])
+                payload["records"] = [_sanitize_owner_vf_record(r) for r in recs]
             elif dataset_id == "owner_customer_info" and isinstance(payload.get("records"), list):
                 payload = dict(payload)
                 payload["records"] = [_sanitize_owner_ci_record_phones(r) for r in payload["records"]]

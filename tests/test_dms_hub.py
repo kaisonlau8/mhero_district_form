@@ -114,7 +114,10 @@ def test_parse_and_publish_maintenance_reminders_and_edge_cases(tmp_path: Path, 
     assert payload["record_count"] == 1
     rec = payload["records"][0]
     assert rec["vin"] == "LDP91700000000001"
-    assert rec["driver_phone"] == "13800138001"
+    assert rec["driver_name"] == "张三"
+    assert rec["owner_name"] == "张三"
+    assert rec["driver_phone"] == "138****8001"
+    assert rec["owner_phone"] == "138****8001"
     assert rec["created_at"] == "2026-12-28 10:30:00"
 
     # 畸形文件（缺少必填列）不得覆盖中台既有有效数据
@@ -201,7 +204,9 @@ def test_parse_and_publish_accident_orders_filters_cancelled_and_handles_empty(t
     assert "RO002_CANCEL" not in by_no
     assert by_no["RO001"]["days_in_shop"] == 9
     assert by_no["RO001"]["is_qc_completed"] is False
-    assert by_no["RO001"]["sender_phone"] == "13900139000"
+    assert by_no["RO001"]["sender_name"] == "王先生"
+    assert by_no["RO001"]["sender_phone"] == "139****9000"
+    assert by_no["RO003_DONE"]["sender_phone"] == "137****7000"
     assert by_no["RO003_DONE"]["current_stage"] == "维修完成"
     assert by_no["RO003_DONE"]["is_qc_completed"] is True
 

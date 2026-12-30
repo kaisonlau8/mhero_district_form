@@ -73,6 +73,7 @@ from feishu_webhook import (  # noqa: E402
     get_district_notify_summary,
     set_district_sync_completed_enabled,
 )
+from pipeline_fallback import redact_text  # noqa: E402
 from time_utils import beijing_iso, beijing_strftime, ensure_beijing_tz  # noqa: E402
 
 ensure_beijing_tz()
@@ -554,7 +555,7 @@ def _sanitize_ui_text(raw: str) -> str:
         ("CDP", "会话"),
     ):
         text = text.replace(src, dst)
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    lines = [ln.strip() for ln in redact_text(text).splitlines() if ln.strip()]
     return "\n".join(lines[-80:])
 
 
@@ -1048,7 +1049,26 @@ def api_status():
     settings["notify_feishu"] = bool(notify_summary["sync_completed_enabled"])
     with _pipeline_lock:
         pipeline = dict(_pipeline_state)
+    if pipeline.get("summary"):
+        pipeline["summary"] = redact_text(str(pipeline["summary"]))
+    if isinstance(pipeline.get("result"), dict) and pipeline["result"].get("error"):
+        pipeline["result"] = {**pipeline["result"], "error": redact_text(str(pipeline["result"]["error"]))}
     latest_rep = _latest_report()
+    raw_monitor = keepalive_info.get("session_monitor") or _safe_load_session_monitor()
+    if isinstance(raw_monitor, dict) and isinstance(raw_monitor.get("recent"), list):
+        raw_monitor = {
+            **raw_monitor,
+            "recent": [
+                {
+                    **ev,
+                    "title": redact_text(str(ev.get("title") or "")),
+                    "markers": [redact_text(str(m)) for m in (ev.get("markers") or [])],
+                }
+                if isinstance(ev, dict)
+                else ev
+                for ev in raw_monitor["recent"]
+            ],
+        }
     return jsonify(
         {
             "browser_ok": ok,
@@ -1068,10 +1088,10 @@ def api_status():
             "catalog": catalog,
             "latest_report": Path(latest_rep).name if latest_rep else "",
             "has_latest_report": bool(latest_rep),
-            "latest_summary": pipeline.get("summary") or _latest_manifest_summary(),
+            "latest_summary": redact_text(str(pipeline.get("summary") or _latest_manifest_summary())),
             "template": ({"retired": True} if _engine_reportdb() else _template_info()),
             "engine": "reportdb" if _engine_reportdb() else "excel",
-            "session_monitor": keepalive_info.get("session_monitor") or _safe_load_session_monitor(),
+            "session_monitor": raw_monitor,
         }
     )
 
@@ -1340,6 +1360,69 @@ def api_v1_dataset_get(dataset_id: str):
     return jsonify({"ok": True, **data})
 
 
+def _is_internal_service_request() -> bool:
+    from flask import g as _fg
+
+    if request.headers.get("X-MHero-Token") or request.headers.get("X-Service-Token"):
+        return True
+    auth = str(request.headers.get("Authorization") or "").strip().lower()
+    if auth.startswith("bearer "):
+        return True
+    sess = getattr(_fg, "mhero_session", None)
+    return bool(sess is not None and getattr(sess, "via", "") in {"token", "service-token", "service"})
+
+
+def _mask_xlsx_for_browser(xlsx_path: Path) -> bytes:
+    """对浏览器下载的工作簿仅脱敏手机号与 18 位身份证号，VIN/姓名/车牌/地址等保持原样。"""
+    import openpyxl
+
+    try:
+        from mhero_auth.privacy import mask_id_card as _mid, mask_phone as _mph, mask_sensitive_text as _mst
+    except ImportError:  # pragma: no cover
+        _mph = redact_text
+        _mid = redact_text
+        _mst = redact_text
+
+    phone_tokens = ("phone", "mobile", "手机", "电话")
+    id_tokens = ("id_card", "id_no", "id_number", "cert_no", "身份证", "证件号")
+
+    src_wb = openpyxl.load_workbook(xlsx_path, read_only=True, data_only=True)
+    dst_wb = openpyxl.Workbook(write_only=True)
+    try:
+        for sheet_name in src_wb.sheetnames:
+            src_ws = src_wb[sheet_name]
+            dst_ws = dst_wb.create_sheet(title=sheet_name)
+            phone_cols: set[int] = set()
+            id_cols: set[int] = set()
+            for r_idx, row in enumerate(src_ws.iter_rows(values_only=True)):
+                vals = list(row)
+                if r_idx == 0:
+                    for c_idx, h in enumerate(vals):
+                        hs = str(h or "").strip()
+                        hl = hs.lower()
+                        if any(t in hl or t in hs for t in phone_tokens) and "hash" not in hl:
+                            phone_cols.add(c_idx)
+                        elif any(t in hl or t in hs for t in id_tokens):
+                            id_cols.add(c_idx)
+                    dst_ws.append(vals)
+                    continue
+                for c_idx, v in enumerate(vals):
+                    if v is None or v == "":
+                        continue
+                    if c_idx in phone_cols:
+                        vals[c_idx] = _mph(str(int(v)) if isinstance(v, float) and v.is_integer() else str(v))
+                    elif c_idx in id_cols:
+                        vals[c_idx] = _mid(str(v))
+                    elif isinstance(v, str):
+                        vals[c_idx] = _mst(v)
+                dst_ws.append(vals)
+        buf = BytesIO()
+        dst_wb.save(buf)
+        return buf.getvalue()
+    finally:
+        src_wb.close()
+
+
 @app.get("/api/v1/datasets/<dataset_id>/xlsx")
 def api_v1_dataset_xlsx(dataset_id: str):
     if dataset_id not in DATASET_SPECS:
@@ -1351,7 +1434,11 @@ def api_v1_dataset_xlsx(dataset_id: str):
     meta = cat["datasets"].get(dataset_id) or {}
     snap = (meta.get("snapshot_date") or beijing_strftime("%Y-%m-%d")).replace("-", "")
     label = DATASET_SPECS[dataset_id]["label"]
-    return send_xlsx_file(xlsx_path, display_name=f"{label}_{snap}.xlsx")
+    display_name = f"{label}_{snap}.xlsx"
+    if _is_internal_service_request():
+        return send_xlsx_file(xlsx_path, display_name=display_name)
+    masked_bytes = _mask_xlsx_for_browser(xlsx_path)
+    return send_xlsx_file(BytesIO(masked_bytes), display_name=display_name)
 
 
 @app.post("/api/v1/sync")

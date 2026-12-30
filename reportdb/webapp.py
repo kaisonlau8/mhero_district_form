@@ -35,7 +35,13 @@ from . import recipients as recip_mod
 from .auth import AuthError, get_backend, service, sso_sync
 from .forbidden_page import DEFAULT_HUB_URL, render_no_access
 from .auth.oidc import STATE_COOKIE
-from .masking import mask_row, mask_vin
+from .masking import (
+    mask_exemption_log_row,
+    mask_exemption_row,
+    mask_phone,
+    mask_row,
+    mask_sensitive_text,
+)
 from . import store_indicators as si_mod
 from . import weekly_report as weekly_mod
 from .weekly_parse import WeeklyParseError
@@ -297,7 +303,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             return recip_mod.resolve_person_name(raw, username=username, name_map=name_map)
 
         def _sanitize_detail(text: Any) -> str:
-            return recip_mod.sanitize_phones_in_text(text, name_map)
+            return mask_sensitive_text(recip_mod.sanitize_phones_in_text(text, name_map))
 
         return {
             "request": request, "date": cur, "snaps": snaps, "snap": info, "user": user,
@@ -313,7 +319,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             "person_name": _person_name,
             "is_phone": recip_mod.is_mobile_phone,
             "sanitize_detail": _sanitize_detail,
-            **entity_links_mod.build_template_helpers(request, enabled=bool(user and user.full_detail)),
+            **entity_links_mod.build_template_helpers(request, enabled=bool(user)),
             **extra,
         }
 
@@ -589,17 +595,17 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             inds.append({"key": k, "title": i.title, "ds_key": i.ds_key, "head": si_mod.HEADS[k], "c": c,
                          "url": f"/data/{i.ds_key}?" + urlencode({"date": ctx["date"], "store": st["name"]})})
         apps = []
-        authorized = user.full_detail
         for r in ex_mod.list_exemptions(conn, store=st["name"], limit=200):
             if r["status"] in ("withdrawn",):
                 continue
-            r["vin_show"] = r["vin"] if authorized else mask_vin(r["vin"])
+            r = mask_exemption_row(r)
+            r["vin_show"] = r["vin"]
             r["ind_cn"] = "整车（所有指标）" if r["indicator"] == ex_mod.EXCLUDE_ALL else ex_mod.INDICATORS[r["indicator"]].title
             apps.append(r)
         entity_ctx = entity_links_mod.build_template_helpers(
             request,
             vins=[a.get("vin_show") for a in apps],
-            enabled=authorized,
+            enabled=True,
         )
         return _TPL.TemplateResponse(request, "store_detail.html", {
             **ctx, **entity_ctx, "st": st, "inds": inds, "apps": apps, "status_cn": ex_mod.STATUS_CN, "kind_cn": ex_mod.KIND_CN,
@@ -624,7 +630,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         sel = ",".join(c for c, _ in cols)
         ind = next((i for i in ex_mod.INDICATORS.values() if i.ds_key == ds.key), None)
         flag_sql, flag_args = ex_mod.row_flag_select(conn, ind.key, ctx["date"]) if ind else ("0 AS _ex, 0 AS _xc, 0 AS _done", [])
-        rows = [mask_row(ds, dict(r), authorized) for r in conn.execute(
+        rows = [mask_row(ds, dict(r), True) for r in conn.execute(
             f"SELECT row_no,{sel},{flag_sql}" + sql_from + " LIMIT ? OFFSET ?", [*flag_args, *args, size, (page - 1) * size])]
         if scope is not None and ds.key != "stock":   # 标记哪些行属于本督导的门店（只有这些行能勾选申请）
             codes, names = scope["codes"], scope["names"]
@@ -674,13 +680,13 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             request,
             vins=page_vins,
             owner_ids=page_oids,
-            enabled=authorized,
+            enabled=True,
         )
         resp = _TPL.TemplateResponse(request, "data.html", {
             **ctx, **entity_ctx, "ds": ds, "cols": cols, "rows": rows, "total": total, "page": page, "pages": pages, "size": size,
             "has_owner_col": entity_links_mod.cols_have_owner_link_col(cols),
             "q": q, "region": region, "store": store, "origin": origin, "sort": sort, "dir": dir, "qs": qs,
-            "my_rows": ex_mod.list_exemptions(conn, requester=user.username, indicator=ind.key, region=region, store=store, limit=100) if (ind and user.can_request) else [],
+            "my_rows": [mask_exemption_row(x) for x in ex_mod.list_exemptions(conn, requester=user.username, indicator=ind.key, region=region, store=store, limit=100)] if (ind and user.can_request) else [],
             "status_cn": ex_mod.STATUS_CN, "kind_cn": ex_mod.KIND_CN,
             "decision": decision, "scope_only": scope_only, "stores_list": stores_list, "filters_on": any([q, region, store, origin, decision, scope_only]),
             "regions": regions(conn), "authorized": authorized, "ind": ind, "can_request": bool(ind and user.can_request),
@@ -714,10 +720,10 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         authorized = user.full_detail
         sql_from, args = dataset_query(conn, ds, date, q, region, store, "row_no", False, origin, None, decision, bool(scope_only))
         cols = labels_for(ds)
-        rows = (mask_row(ds, dict(r), authorized) for r in conn.execute(
+        rows = (mask_row(ds, dict(r), True) for r in conn.execute(
             "SELECT " + ",".join(c for c, _ in cols) + sql_from + " LIMIT 200000", args))
         body = rows_to_xlsx(ds.title, [l for _, l in cols], ([r[c] for c, _ in cols] for r in rows))
-        name = f"{ds.title}_{date}{'' if authorized else '_已脱敏'}.xlsx"
+        name = f"{ds.title}_{date}.xlsx"
         return Response(body, media_type=XLSX_MIME,
                         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
 
@@ -775,9 +781,9 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         total = conn.execute("SELECT COUNT(*)" + sql_from.split(" ORDER BY")[0], args).fetchone()[0]
         cols = labels_for(ds)
         page = max(1, page)
-        rows = [mask_row(ds, dict(r), authorized) for r in conn.execute(
+        rows = [mask_row(ds, dict(r), True) for r in conn.execute(
             "SELECT row_no," + ",".join(c for c, _ in cols) + sql_from + " LIMIT ? OFFSET ?", [*args, size, (page - 1) * size])]
-        return {"snapshot_date": date, "total": total, "page": page, "size": size, "masked": not authorized,
+        return {"snapshot_date": date, "total": total, "page": page, "size": size, "masked": False,
                 "columns": [{"key": c, "label": l} for c, l in cols], "rows": rows}
 
     def quality_report(conn, date: str) -> dict:
@@ -1175,21 +1181,21 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         if kind == "exclude":
             return RedirectResponse("/exclusions/new", status_code=303)
         cands = ex_mod.candidates(conn, indicator, ctx["date"], scope, q=q, store=store, limit=200, region=region)
-        mine = ex_mod.list_exemptions(conn, requester=user.username, indicator=indicator, region=region, kind="exempt", limit=200)
+        mine = [mask_exemption_row(x) for x in ex_mod.list_exemptions(conn, requester=user.username, indicator=indicator, region=region, kind="exempt", limit=200)]
         ds_ = BY_KEY[ex_mod.INDICATORS[indicator].ds_key]
         cols = labels_for(ds_)   # 与 /data/* 明细页同样的列、顺序、标签
         full = {}
         if cands:
             rn = [c["row_no"] for c in cands]
             for r in conn.execute(f"SELECT row_no,{','.join(c for c, _ in cols)} FROM {ds_.table} WHERE snapshot_date=? AND row_no IN ({','.join('?' * len(rn))})", (ctx["date"], *rn)):
-                full[r["row_no"]] = mask_row(ds_, dict(r), user.full_detail)
+                full[r["row_no"]] = mask_row(ds_, dict(r), True)
         for c in cands:
             c["full"] = full.get(c["row_no"], {})
         ex_vins = [c["full"].get("vin") for c in cands] + [r.get("vin") for r in mine]
         entity_ctx = entity_links_mod.build_template_helpers(
             request,
             vins=ex_vins,
-            enabled=bool(user.full_detail),
+            enabled=True,
         )
         return _TPL.TemplateResponse(request, "exemption_new.html", {
             **ctx, **entity_ctx, "has_owner_col": entity_links_mod.cols_have_owner_link_col(cols), "region": region, "regions": regions(conn), "stores_list": stores_of(conn, region), "my_rows": mine, "req_kind": "exempt", "status_cn": ex_mod.STATUS_CN, "indicator": indicator, "kind": "exempt", "kind_cn": ex_mod.KIND_CN, "inds": ex_mod.INDICATORS, "ind": ex_mod.INDICATORS[indicator], "cands": cands, "q": q,
@@ -1205,13 +1211,13 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         scope = ex_mod.scope_for(conn, user)
         cands = ex_mod.vehicle_candidates(conn, ctx["date"], scope, q=q, store=store, region=region, limit=200)
         for c in cands:
-            c["vin_show"] = mask_row(BY_KEY["task"], {"vin": c["vin"]}, user.full_detail)["vin"]
-        mine = ex_mod.list_exemptions(conn, requester=user.username, region=region, kind="exclude", limit=200)
+            c["vin_show"] = c["vin"]
+        mine = [mask_exemption_row(x) for x in ex_mod.list_exemptions(conn, requester=user.username, region=region, kind="exclude", limit=200)]
         excl_vins = [c.get("vin_show") for c in cands] + [r.get("vin") for r in mine]
         entity_ctx = entity_links_mod.build_template_helpers(
             request,
             vins=excl_vins,
-            enabled=bool(user.full_detail),
+            enabled=True,
         )
         return _TPL.TemplateResponse(request, "exclusion_new.html", {
             **ctx, **entity_ctx, "region": region, "regions": regions(conn), "stores_list": stores_of(conn, region), "my_rows": mine, "req_kind": "exclude",
@@ -1312,12 +1318,12 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def exemption_mine(request: Request, msg: str = "", err: str = "", status: str = "", indicator: str = "", kind: str = "",
                        q: str = "", region: str = "", store: str = "", date_from: str = "", date_to: str = "",
                        conn=Depends(get_conn), user=Depends(requester_required)):
-        rows = ex_mod.list_exemptions(conn, requester=user.username, status=status, indicator=indicator, kind=kind, q=q,
-                                      region=region, store=store, date_from=date_from, date_to=date_to)
+        rows = [mask_exemption_row(x) for x in ex_mod.list_exemptions(conn, requester=user.username, status=status, indicator=indicator, kind=kind, q=q,
+                                      region=region, store=store, date_from=date_from, date_to=date_to)]
         entity_ctx = entity_links_mod.build_template_helpers(
             request,
             vins=[r.get("vin") for r in rows],
-            enabled=bool(user.full_detail),
+            enabled=True,
         )
         return page(request, "exemption_mine.html", conn, user, rows=rows, msg=msg, err=err, status_cn=ex_mod.STATUS_CN, inds=ex_mod.INDICATORS,
                     kind_cn=ex_mod.KIND_CN, status=status, indicator=indicator, kind=kind, q=q, date_from=date_from, date_to=date_to,
@@ -1347,8 +1353,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def admin_exemptions(request: Request, status: str = "pending", indicator: str = "", kind: str = "", q: str = "",
                          requester: str = "", store: str = "", region: str = "", date_from: str = "", date_to: str = "",
                          msg: str = "", err: str = "", conn=Depends(get_conn), user=Depends(admin_view_required)):
-        rows = ex_mod.list_exemptions(conn, status=status, indicator=indicator, q=q, requester=requester, store=store, kind=kind,
-                                      region=region, date_from=date_from, date_to=date_to)
+        rows = [mask_exemption_row(x) for x in ex_mod.list_exemptions(conn, status=status, indicator=indicator, q=q, requester=requester, store=store, kind=kind,
+                                      region=region, date_from=date_from, date_to=date_to)]
         counts = ex_mod.status_counts(conn, kind=kind)
         superseded = ex_mod.superseded_by_active(conn, rows)
         filter_q = {k: v for k, v in dict(indicator=indicator, kind=kind, q=q, requester=requester, store=store, region=region,
@@ -1359,7 +1365,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         entity_ctx = entity_links_mod.build_template_helpers(
             request,
             vins=[r.get("vin") for r in rows],
-            enabled=bool(user.full_detail),
+            enabled=True,
         )
         return page(request, "admin_exemptions.html", conn, user, rows=rows, msg=msg, err=err, status=status, indicator=indicator, kind=kind, kind_cn=ex_mod.KIND_CN,
                     q=q, requester=requester, store=store, region=region, date_from=date_from, date_to=date_to, regions=regions(conn), stores_list=stores_of(conn, region),
@@ -1370,8 +1376,12 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @app.get("/admin/exemptions.xlsx")
     def admin_exemptions_xlsx(status: str = "", indicator: str = "", kind: str = "", q: str = "", requester: str = "", store: str = "",
                               region: str = "", date_from: str = "", date_to: str = "", conn=Depends(get_conn), user=Depends(admin_view_required)):
-        body = ex_mod.export_xlsx(ex_mod.list_exemptions(conn, status=status, indicator=indicator, kind=kind, q=q, requester=requester, store=store,
-                                                         region=region, date_from=date_from, date_to=date_to, limit=100000))
+        name_map = recip_mod.build_name_lookup(conn=conn)
+        body = ex_mod.export_xlsx(
+            ex_mod.list_exemptions(conn, status=status, indicator=indicator, kind=kind, q=q, requester=requester, store=store,
+                                   region=region, date_from=date_from, date_to=date_to, limit=100000),
+            name_map=name_map,
+        )
         return Response(body, media_type=XLSX_MIME,
                         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote('修正结果与剔除清单.xlsx')}"})
 
@@ -1409,13 +1419,14 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         r = conn.execute("SELECT * FROM exemptions WHERE id=?", (ex_id,)).fetchone()
         if not r:
             raise HTTPException(404)
-        r_dict = dict(r)
+        r_dict = mask_exemption_row(dict(r))
         entity_ctx = entity_links_mod.build_template_helpers(
             request,
             vins=[r_dict.get("vin")],
-            enabled=bool(user.full_detail),
+            enabled=True,
         )
-        return page(request, "admin_exemption_detail.html", conn, user, r=r_dict, log=ex_mod.history(conn, ex_id),
+        log_rows = [mask_exemption_log_row(x) for x in ex_mod.history(conn, ex_id)]
+        return page(request, "admin_exemption_detail.html", conn, user, r=r_dict, log=log_rows,
                     status_cn=ex_mod.STATUS_CN, kind_cn=ex_mod.KIND_CN, inds=ex_mod.INDICATORS, **entity_ctx)
 
     # ---- 管理员：给督导分配门店
@@ -1451,7 +1462,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @app.get("/export/daily-report.xlsx")
     def export_daily_report(date: str | None = None, detail: int = 0, conn=Depends(get_conn), user=Depends(login_required)):
         date = pick_date(conn, date)
-        body = daily_mod.build_daily_report(conn, date, include_detail=bool(detail), full_detail=user.full_detail)
+        body = daily_mod.build_daily_report(conn, date, include_detail=bool(detail), full_detail=True)
         name = daily_mod.report_filename(date)
         return Response(body, media_type=XLSX_MIME, headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
 
@@ -1621,21 +1632,40 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             ind.append([ex_mod.INDICATORS[k].title, c["den"], c["num"], c["rate"], f"第 {c['rank']} / {c['rank_of']}" if c["rank"] else "",
                         c["corrected"], c["ex_total"], c["ex_rule"], c["ex_noregion"], c["ex_vin"], c["pending_fix"]])
         ind.append(["常备件备库率", "", "达标" if st["spare"]["ok"] else "未达标", st["spare"]["rate"], f"第 {st['spare']['rank']}" if st["spare"]["rank"] else "", "", "", "", "", "", ""])
+        name_map = recip_mod.build_name_lookup(conn=conn)
         apps = []
         for r in ex_mod.list_exemptions(conn, store=st["name"], limit=1000):
             if r["status"] == "withdrawn":
                 continue
+            r = mask_exemption_row(r)
+            req_disp = recip_mod.resolve_person_name(r["requested_by"], username=str(r["requested_by"] or ""), name_map=name_map, fallback="") or mask_phone(r["requested_by"])
             apps.append([r["id"], ex_mod.KIND_CN.get(r["kind"], r["kind"]), ex_mod.indicator_title(r["indicator"]),
-                         r["vin"] if user.full_detail else mask_vin(r["vin"]), r["reason"], r["requested_by"], r["requested_at"],
+                         r["vin"], r["reason"], mask_sensitive_text(req_disp), r["requested_at"],
                          ex_mod.STATUS_CN.get(r["status"], r["status"]), r["review_comment"] or ""])
         return xl_response(f"门店指标_{st['name']}_{date}.xlsx", [
             ("指标明细", ["指标", "分母", "分子", "完成率", "全国名次", "已修正", "已剔除", "剔除：规则", "剔除：无区域", "剔除：整车", "待审批申请"], ind),
             ("本店申请", ["编号", "类型", "指标", "VIN", "理由", "申请人", "时间", "状态", "审批意见"], apps)])
 
-    def _req_rows(rows, full: bool):
-        return [[r["id"], ex_mod.KIND_CN.get(r["kind"], r["kind"]), r["vin"] if full else mask_vin(r["vin"]), ex_mod.indicator_title(r["indicator"]),
-                 r["store_name"], r["region"] or "", r["reason"], r["requested_at"], ex_mod.STATUS_CN.get(r["status"], r["status"]),
-                 r["review_comment"] or "", r["reviewed_by"] or "", r["reviewed_at"] or "", r["effective_from"] or "", r["expires_at"] or ""] for r in rows]
+    def _req_rows(rows, full: bool = True, *, name_map: dict[str, str] | None = None):
+        del full
+        def _who(raw):
+            if not raw:
+                return ""
+            if name_map:
+                resolved = recip_mod.resolve_person_name(raw, username=str(raw), name_map=name_map, fallback="")
+                if resolved:
+                    return mask_sensitive_text(resolved)
+            return mask_phone(raw)
+
+        out = []
+        for r in rows:
+            rr = mask_exemption_row(r)
+            out.append([
+                rr["id"], ex_mod.KIND_CN.get(rr["kind"], rr["kind"]), rr["vin"], ex_mod.indicator_title(rr["indicator"]),
+                rr["store_name"], rr["region"] or "", rr["reason"], rr["requested_at"], ex_mod.STATUS_CN.get(rr["status"], rr["status"]),
+                rr["review_comment"] or "", _who(rr["reviewed_by"]), rr["reviewed_at"] or "", rr["effective_from"] or "", rr["expires_at"] or "",
+            ])
+        return out
     REQ_HEADS = ["编号", "类型", "VIN", "指标", "门店", "区域", "理由", "申请时间", "状态", "审批意见", "审批人", "审批时间", "生效日期", "到期日期"]
 
     @app.get("/export/exemptions/mine.xlsx")
@@ -1643,12 +1673,13 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                                date_from: str = "", date_to: str = "", conn=Depends(get_conn), user=Depends(requester_required)):
         rows = ex_mod.list_exemptions(conn, requester=user.username, status=status, indicator=indicator, kind=kind, q=q,
                                       region=region, store=store, date_from=date_from, date_to=date_to, limit=100000)
-        return xl_response(f"我的申请_{datetime.now():%Y-%m-%d}.xlsx", [("我的申请", REQ_HEADS, _req_rows(rows, user.full_detail))])
+        name_map = recip_mod.build_name_lookup(conn=conn)
+        return xl_response(f"我的申请_{datetime.now():%Y-%m-%d}.xlsx", [("我的申请", REQ_HEADS, _req_rows(rows, True, name_map=name_map))])
 
     @app.get("/export/exemptions/new.xlsx")
     def export_exemption_new(indicator: str = "first_service", date: str | None = None, q: str = "", store: str = "", region: str = "",
                              conn=Depends(get_conn), user=Depends(requester_required)):
-        """申请修正结果页：当前指标可申请的车辆列表（列同页面，与 /data/* 同样脱敏）+ 我的申请明细。"""
+        """申请修正结果页：当前指标可申请的车辆列表 + 我的申请明细。"""
         if indicator not in ex_mod.INDICATORS:
             raise HTTPException(404)
         date = pick_date(conn, date)
@@ -1661,40 +1692,48 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         for i in range(0, len(rn), 500):
             part = rn[i:i + 500]
             for r in conn.execute(f"SELECT row_no,{','.join(c for c, _ in cols)} FROM {ds_.table} WHERE snapshot_date=? AND row_no IN ({','.join('?' * len(part))})", (date, *part)):
-                full[r["row_no"]] = mask_row(ds_, dict(r), user.full_detail)
+                full[r["row_no"]] = mask_row(ds_, dict(r), True)
         body = [[n, *[full.get(c["row_no"], {}).get(k) for k, _ in cols], (ex_mod.KIND_CN[c["req"]["kind"]] + ex_mod.STATUS_CN[c["req"]["status"]]) if c["req"] else ""]
                 for n, c in enumerate(cands, 1)]
         mine = ex_mod.list_exemptions(conn, requester=user.username, indicator=indicator, region=region, kind="exempt", limit=100000)
+        name_map = recip_mod.build_name_lookup(conn=conn)
         t = ex_mod.INDICATORS[indicator].title
         return xl_response(f"申请修正结果_{t}_{date}.xlsx", [
             ("可申请车辆", ["#", *[l for _, l in cols], "已有申请"], body),
-            ("我的申请明细", REQ_HEADS, _req_rows(mine, user.full_detail))])
+            ("我的申请明细", REQ_HEADS, _req_rows(mine, True, name_map=name_map))])
 
     @app.get("/export/exclusions/new.xlsx")
     def export_exclusion_new(date: str | None = None, q: str = "", store: str = "", region: str = "", conn=Depends(get_conn), user=Depends(requester_required)):
         date = pick_date(conn, date)
         scope = ex_mod.scope_for(conn, user)
         cands = ex_mod.vehicle_candidates(conn, date, scope, q=q, store=store, region=region, limit=100000)
-        body = [[n, mask_row(BY_KEY["task"], {"vin": c["vin"]}, user.full_detail)["vin"], c["store_code"] or "", c["store_name"] or "", c["region"] or "",
+        body = [[n, c["vin"], c["store_code"] or "", c["store_name"] or "", c["region"] or "",
                  "、".join(c["inds"]), (ex_mod.KIND_CN[c["req"]["kind"]] + ex_mod.STATUS_CN[c["req"]["status"]]) if c["req"] else ""] for n, c in enumerate(cands, 1)]
         mine = ex_mod.list_exemptions(conn, requester=user.username, region=region, kind="exclude", limit=100000)
+        name_map = recip_mod.build_name_lookup(conn=conn)
         return xl_response(f"申请剔除_{date}.xlsx", [
             ("可剔除车辆", ["#", "VIN", "门店编码", "门店名称", "归属区域", "涉及指标", "已有申请"], body),
-            ("我的申请明细", REQ_HEADS, _req_rows(mine, user.full_detail))])
+            ("我的申请明细", REQ_HEADS, _req_rows(mine, True, name_map=name_map))])
 
     @app.get("/export/admin/exemptions/{ex_id}.xlsx")
     def export_admin_exemption_detail(ex_id: int, conn=Depends(get_conn), user=Depends(admin_view_required)):
         r = conn.execute("SELECT * FROM exemptions WHERE id=?", (ex_id,)).fetchone()
         if not r:
             raise HTTPException(404)
+        name_map = recip_mod.build_name_lookup(conn=conn)
+        def _actor_label(raw):
+            if not raw:
+                return ""
+            return mask_sensitive_text(recip_mod.resolve_person_name(raw, username=str(raw), name_map=name_map, fallback="") or mask_phone(raw))
         return xl_response(f"申请{ex_id}.xlsx", [
-            ("申请", REQ_HEADS, _req_rows([dict(r)], True)),
+            ("申请", REQ_HEADS, _req_rows([dict(r)], True, name_map=name_map)),
             ("审批记录", ["时间", "操作者", "动作", "状态变化", "意见"],
-             [[h["at"], h["actor"], h["action"], f"{h['from_status'] or ''} → {h['to_status'] or ''}", h["comment"] or ""] for h in ex_mod.history(conn, ex_id)])])
+             [[h["at"], _actor_label(h["actor"]), h["action"], f"{h['from_status'] or ''} → {h['to_status'] or ''}", mask_sensitive_text(h["comment"] or "")] for h in ex_mod.history(conn, ex_id)])])
 
     @app.get("/export/admin/users.xlsx")
     def export_admin_users(region: str = "", conn=Depends(get_conn), user=Depends(account_admin_required)):
         """账号列表（不含任何密码 / 令牌信息）。"""
+        name_map = recip_mod.build_name_lookup(conn=conn)
         users = [dict(r) for r in conn.execute("SELECT id,username,display_name,role,disabled,auth_source,created_at,last_login,supervisor_name,global_admin FROM users ORDER BY id")]
         body = []
         for u in users:
@@ -1707,9 +1746,18 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 continue
             label = {"admin": "超级管理员" if (u["global_admin"] or u["auth_source"] == "local") else "本系统超级管理员",
                      "readonly_admin": "只读管理员", "supervisor": "督导"}.get(u["role"], "用户")
-            body.append([u["username"], u["display_name"] or "", label, u["supervisor_name"] or "",
+            body.append([mask_phone(u["username"]), u["display_name"] or "", label, u["supervisor_name"] or "",
                          n, regs, "已停用" if u["disabled"] else "正常", u["auth_source"], u["created_at"], u["last_login"] or ""])
-        audit = [[a["at"], a["actor"], a["action"], a["detail"], a["ip"]] for a in conn.execute("SELECT * FROM audit_log ORDER BY id DESC LIMIT 200")]
+        audit = [
+            [
+                a["at"],
+                mask_sensitive_text(recip_mod.resolve_person_name(a["actor"], username=str(a["actor"] or ""), name_map=name_map, fallback="") or mask_phone(a["actor"])),
+                a["action"],
+                mask_sensitive_text(recip_mod.sanitize_phones_in_text(a["detail"], name_map)),
+                a["ip"],
+            ]
+            for a in conn.execute("SELECT * FROM audit_log ORDER BY id DESC LIMIT 200")
+        ]
         return xl_response(f"账号列表_{datetime.now():%Y-%m-%d}.xlsx", [
             ("账号", ["用户名", "姓名", "角色", "督导姓名", "可申请门店数（飞书匹配）", "所在区域", "状态", "来源", "创建时间", "最近登录"], body),
             ("最近操作记录", ["时间", "操作者", "动作", "详情", "IP"], audit)])
@@ -1722,7 +1770,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         matched = {r["code"] for r in ex_mod.supervisor_stores(conn, u["username"], u["supervisor_name"] or "")}
         rows = conn.execute("SELECT code,name,region,supervisor FROM stores WHERE active=1" + (" AND region=?" if region else "") + " ORDER BY seq", (region,) if region else ()).fetchall()
         body = [[r["name"], r["code"], r["region"] or "", r["supervisor"] or "", "是" if r["code"] in matched else "否"] for r in rows]
-        return xl_response(f"可申请门店_{u['username']}.xlsx", [("可申请门店", ["门店", "门店编码", "区域", "飞书「督导」", "可申请"], body)])
+        fname_user = (u["display_name"] or u["supervisor_name"] or mask_phone(u["username"])).strip()
+        return xl_response(f"可申请门店_{fname_user}.xlsx", [("可申请门店", ["门店", "门店编码", "区域", "飞书「督导」", "可申请"], body)])
 
     @app.get("/export/admin/exclusion-rules.xlsx")
     def export_exclusion_rules(region: str = "", conn=Depends(get_conn), user=Depends(admin_view_required)):

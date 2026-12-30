@@ -35,7 +35,7 @@ def run(download_dir: Path, output_dir: Path, snap: str | None = None) -> dict:
         if keep:
             info["pruned"] = prune(conn, keep)
         detail = os.getenv("REPORTDB_DAILY_DETAIL", "").strip().lower() in {"1", "true", "yes", "on"}
-        path = write_daily_report(conn, snap, Path(output_dir), include_detail=detail, full_detail=False)
+        path = write_daily_report(conn, snap, Path(output_dir), include_detail=detail, full_detail=True)
         info["report"] = str(path)
         return info
     finally:

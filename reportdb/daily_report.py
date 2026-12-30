@@ -30,7 +30,7 @@ def report_filename(snap: str) -> str:
     return f"区域各指标情况一览{d.strftime('%m%d')}.xlsx"
 
 
-def build_daily_report(conn, snap: str, *, include_detail: bool = False, full_detail: bool = False) -> bytes:
+def build_daily_report(conn, snap: str, *, include_detail: bool = False, full_detail: bool = True) -> bytes:
     sheets = calc.compute(conn, snap)
     if STYLE.is_file():
         wb = load_workbook(STYLE)

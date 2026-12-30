@@ -50,18 +50,28 @@ def content_disposition(display_name: str, ascii_name: str | None = None) -> str
     )
 
 
-def send_xlsx_file(path: Path, *, display_name: str | None = None) -> Response:
-    path = Path(path)
-    display_name = display_name or path.name
+def send_xlsx_file(path: Path | bytes | object, *, display_name: str | None = None) -> Response:
+    from io import BytesIO
+
+    if isinstance(path, (bytes, bytearray)):
+        source: object = BytesIO(bytes(path))
+        display_name = display_name or "export.xlsx"
+    elif hasattr(path, "read"):
+        source = path
+        display_name = display_name or "export.xlsx"
+    else:
+        p = Path(path)
+        source = p
+        display_name = display_name or p.name
     if not display_name.lower().endswith(".xlsx"):
         display_name = f"{display_name}.xlsx"
     ascii_name = ascii_report_name(display_name)
     resp = send_file(
-        path,
+        source,
         mimetype=XLSX_MIME,
         as_attachment=True,
         download_name=ascii_name,
-        conditional=True,
+        conditional=isinstance(source, Path),
         max_age=0,
     )
     resp.headers["Content-Type"] = XLSX_MIME
