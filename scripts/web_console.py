@@ -62,6 +62,7 @@ from dms_hub import (  # noqa: E402
     acquire_hub_sync_lock,
     get_dataset_xlsx_path,
     get_dms_data_dir,
+    import_owner_archives_from_files,
     load_catalog,
     publish_from_district_download,
     read_dataset_json,
@@ -135,6 +136,10 @@ _SYNC_LABELS = {
     "maintenance_reminders": "保养提醒任务",
     "accident_repair_orders": "事故维修工单",
     "customer_vehicle_relations": "客户车辆关系",
+    "owner_vehicle_files": "车辆档案",
+    "owner_customer_info": "客户信息",
+    "owner_customer_vehicles": "客户车辆关系",
+    "owner_archives": "车主与车辆档案（全套三表）",
 }
 
 
@@ -1369,6 +1374,76 @@ def api_v1_sync():
             "started": True,
             "dataset": dataset,
             "message": f"已开始同步：{label}",
+        }
+    )
+
+
+@app.post("/api/v1/owners/import")
+def api_v1_owners_import():
+    """导入本地下载的车主/车辆三份 Excel（车辆档案 / 客户信息 / 客户车辆关系），落盘后自动通知分群系统刷新。"""
+    if not _district_can_edit_notify():
+        return jsonify({"ok": False, "error": "forbidden", "message": "当前账号无权导入业务数据"}), 403
+
+    import tempfile
+
+    file_map = {
+        "vehicle_files": request.files.get("vehicle_files"),
+        "customer_info": request.files.get("customer_info"),
+        "customer_vehicles": request.files.get("customer_vehicles"),
+    }
+    provided = {k: f for k, f in file_map.items() if f is not None and f.filename}
+    if not provided:
+        return jsonify({"ok": False, "error": "empty", "message": "请至少选择一份 .xlsx 文件"}), 400
+
+    notify_raw = str(request.form.get("notify_groups") or "1").strip().lower()
+    notify_groups = notify_raw not in {"0", "false", "no", "off"}
+
+    saved_paths: dict[str, Path] = {}
+    with tempfile.TemporaryDirectory(prefix="dms_owner_import_") as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        for field_name, upload in provided.items():
+            orig_name = Path(upload.filename or "").name
+            if not orig_name.lower().endswith(".xlsx"):
+                return jsonify({"ok": False, "error": "invalid_type", "message": f"{orig_name} 不是有效的 .xlsx 文件"}), 400
+            content = upload.read()
+            if not content:
+                return jsonify({"ok": False, "error": "empty_file", "message": f"{orig_name} 文件内容为空"}), 400
+            try:
+                _validate_xlsx(content)
+            except ValueError as exc:
+                return jsonify({"ok": False, "error": "invalid_xlsx", "message": str(exc)}), 400
+            dst = tmp_root / f"{field_name}.xlsx"
+            dst.write_bytes(content)
+            os.chmod(dst, 0o600)
+            saved_paths[field_name] = dst
+
+        res = import_owner_archives_from_files(
+            vehicle_files=saved_paths.get("vehicle_files"),
+            customer_info=saved_paths.get("customer_info"),
+            customer_vehicles=saved_paths.get("customer_vehicles"),
+            plugin_root=PLUGIN_ROOT,
+            notify_groups=notify_groups,
+            source="dms-console-import",
+        )
+    if not res.get("ok"):
+        err_msg = "；".join(f"{DATASET_SPECS.get(k, {}).get('label', k)}：{v}" for k, v in (res.get("errors") or {}).items())
+        return jsonify({"ok": False, "error": "import_failed", "message": err_msg or "导入失败", **res}), 400
+
+    labels = [DATASET_SPECS.get(k, {}).get("label", k) for k in (res.get("published") or {}).keys()]
+    return jsonify(
+        {
+            "ok": True,
+            "message": f"已导入并刷新：{'、'.join(labels)}",
+            "published": {
+                k: {
+                    "id": v.get("id"),
+                    "label": v.get("label"),
+                    "record_count": v.get("record_count"),
+                    "synced_at": v.get("synced_at"),
+                }
+                for k, v in (res.get("published") or {}).items()
+            },
+            "groups_notify": res.get("groups_notify"),
         }
     )
 

@@ -121,6 +121,14 @@ DEFAULT_CRAWL_SCHEDULE: dict[str, Any] = {
             "owners": ["dms_accident_orders", "crawl_maintenance_orders", "dms_data_hub"],
             "enabled": True,
         },
+        {
+            "id": "owner-archives-weekly",
+            "name": "车主与车辆档案每周同步",
+            "time": "03:30",
+            "weekday": "MON",
+            "owners": ["dms_owner_archives", "dms_data_hub"],
+            "enabled": True,
+        },
     ],
 }
 
@@ -483,7 +491,7 @@ def active_crawl_block_reason(plugin_root: Path, *, ignore_pid: int = 0) -> Opti
     return None
 
 
-def refresh_block_reason(plugin_root: Path) -> Optional[str]:
+def refresh_block_reason(plugin_root: Path, *, now: Optional[datetime] = None) -> Optional[str]:
     """Return a human reason if keepalive must skip the origin hard refresh; else None."""
     # 1) Legacy / concurrent export lock
     lock_file = get_export_lock_path(plugin_root)
@@ -493,7 +501,7 @@ def refresh_block_reason(plugin_root: Path) -> Optional[str]:
             holder = payload.get("owner") or "unknown"
             return f"export_lock:{holder}"
 
-    now = _beijing_now()
+    now = now or _beijing_now()
     today = now.strftime("%Y-%m-%d")
     registry = load_crawl_registry(plugin_root)
 
@@ -514,8 +522,12 @@ def refresh_block_reason(plugin_root: Path) -> Optional[str]:
     done = set(_normalize_completed(registry, today))
     pre = int(schedule.get("pre_minutes") or 3)
     await_start = int(schedule.get("await_start_minutes") or 45)
+    now_wday = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"][now.weekday()]
     for entry in schedule.get("entries") or []:
         if not entry or not entry.get("enabled", True):
+            continue
+        entry_wday = str(entry.get("weekday") or "").strip().upper()
+        if entry_wday and entry_wday != now_wday:
             continue
         entry_id = str(entry.get("id") or "")
         if not entry_id or entry_id in done:

@@ -44,15 +44,17 @@
   <h2>业务数据目录与同步</h2>
   <div class="actions">
     <button class="btn btn-primary" id="btn-sync-all" type="button" onclick="triggerHubSync('all')"><svg class="ai" aria-hidden="true"><use href="#i-reload"/></svg>同步全部业务数据</button>
+    <button class="btn btn-outline" id="btn-sync-owners" type="button" onclick="triggerHubSync('owner_archives')">同步车主与车辆三表</button>
     <button class="btn btn-outline" id="btn-sync-reminders" type="button" onclick="triggerHubSync('maintenance_reminders')">同步保养提醒任务</button>
     <button class="btn btn-outline" id="btn-sync-accident" type="button" onclick="triggerHubSync('accident_repair_orders')">同步事故维修工单</button>
-    <button class="btn btn-outline" id="btn-sync-vehicles" type="button" onclick="triggerHubSync('customer_vehicle_relations')">同步客户车辆关系</button>
+    {% if can_edit %}<button class="btn btn-outline" id="btn-open-owner-import" type="button" onclick="openOwnerImportModal()"><svg class="ai" aria-hidden="true"><use href="#i-upload"/></svg>导入本地表格</button>{% endif %}
   </div>
   <div class="tw ant-table-wrap">
     <table>
       <thead>
         <tr>
           <th data-card-title>业务数据集</th>
+          <th>同步频率</th>
           <th>状态</th>
           <th>最新更新时间</th>
           <th>记录规模</th>
@@ -63,6 +65,7 @@
         {% for item in catalog_items %}
         <tr>
           <td><strong>{{ item.label }}</strong></td>
+          <td><span class="muted">{{ item.schedule_hint or '每日' }}</span></td>
           <td>
             <span class="badge {{ 'badge-green' if item.ready else 'badge-orange' }}">
               {{ '就绪' if item.ready else '待同步' }}
@@ -73,9 +76,13 @@
             {% if item.record_count is not none %}{{ item.record_count }} 条{% elif item.size_bytes %}{{ (item.size_bytes / 1024)|round(1) }} KB{% else %}—{% endif %}
           </td>
           <td>
+            {% if item.syncable %}
+            <a class="link" href="javascript:void(0)" onclick="triggerHubSync('{{ item.id }}')">立即同步</a>
+            {% if item.has_xlsx %}　{% endif %}
+            {% endif %}
             {% if item.has_xlsx %}
             <a class="link" href="/api/v1/datasets/{{ item.id }}/xlsx" download>下载表格</a>
-            {% else %}
+            {% elif not item.syncable %}
             <span class="muted">—</span>
             {% endif %}
           </td>
@@ -85,6 +92,35 @@
     </table>
   </div>
 </div>
+
+{% if can_edit %}
+<div class="nr-modal-backdrop" id="owner-import-backdrop" style="display:none;position:fixed;inset:0;z-index:1000;background:rgba(15,23,42,.45);align-items:center;justify-content:center;padding:16px;" onclick="if(event.target===this)closeOwnerImportModal()">
+  <div role="dialog" aria-modal="true" aria-labelledby="owner-import-title" style="background:#fff;border-radius:10px;width:100%;max-width:520px;box-shadow:0 20px 50px rgba(15,23,42,.22);overflow:hidden;">
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:18px 24px;border-bottom:1px solid #eef0f3;">
+      <strong id="owner-import-title" style="font-size:16px;">导入车主与车辆表格</strong>
+      <button type="button" onclick="closeOwnerImportModal()" style="border:none;background:none;font-size:20px;line-height:1;cursor:pointer;color:#64748b;" aria-label="关闭">&times;</button>
+    </div>
+    <div style="padding:24px;display:flex;flex-direction:column;gap:16px;">
+      <div class="field" style="margin:0;">
+        <label for="imp-vehicle-files">车辆档案（.xlsx）</label>
+        <input class="ant-input" id="imp-vehicle-files" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+      </div>
+      <div class="field" style="margin:0;">
+        <label for="imp-customer-info">客户信息（.xlsx）</label>
+        <input class="ant-input" id="imp-customer-info" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+      </div>
+      <div class="field" style="margin:0;">
+        <label for="imp-customer-vehicles">客户车辆关系（.xlsx）</label>
+        <input class="ant-input" id="imp-customer-vehicles" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+      </div>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:10px;padding:16px 24px;border-top:1px solid #eef0f3;background:#fafafa;">
+      <button type="button" class="btn btn-outline" onclick="closeOwnerImportModal()">取消</button>
+      <button type="button" class="btn btn-primary" id="btn-submit-owner-import" onclick="submitOwnerImport()">确认导入</button>
+    </div>
+  </div>
+</div>
+{% endif %}
 
 <div class="card">
   <h2>区域日报参数与生成</h2>
@@ -278,11 +314,17 @@ function renderCatalog(items) {
     const countTxt = (item.record_count !== null && item.record_count !== undefined)
       ? (item.record_count + ' 条')
       : (item.size_bytes ? formatBytes(item.size_bytes) : '—');
-    const actionHtml = item.has_xlsx
-      ? `<a class="link" href="/api/v1/datasets/${encodeURIComponent(item.id)}/xlsx" download>下载表格</a>`
-      : '<span class="muted">—</span>';
+    const actions = [];
+    if (item.syncable) {
+      actions.push(`<a class="link" href="javascript:void(0)" onclick="triggerHubSync('${escapeHtml(item.id)}')">立即同步</a>`);
+    }
+    if (item.has_xlsx) {
+      actions.push(`<a class="link" href="/api/v1/datasets/${encodeURIComponent(item.id)}/xlsx" download>下载表格</a>`);
+    }
+    const actionHtml = actions.length ? actions.join('　') : '<span class="muted">—</span>';
     return `<tr>
       <td><strong>${escapeHtml(item.label)}</strong></td>
+      <td><span class="muted">${escapeHtml(item.schedule_hint || '每日')}</span></td>
       <td><span class="badge ${badgeCls}">${badgeTxt}</span></td>
       <td>${escapeHtml(item.synced_at || '—')}</td>
       <td>${escapeHtml(countTxt)}</td>
@@ -292,10 +334,63 @@ function renderCatalog(items) {
 }
 
 function setRunning(running) {
-  ['btn-run', 'btn-skip', 'btn-sync-all', 'btn-sync-reminders', 'btn-sync-accident', 'btn-sync-vehicles'].forEach((id) => {
+  ['btn-run', 'btn-skip', 'btn-sync-all', 'btn-sync-owners', 'btn-sync-reminders', 'btn-sync-accident'].forEach((id) => {
     const btn = document.getElementById(id);
     if (btn) btn.disabled = running;
   });
+}
+
+function openOwnerImportModal() {
+  const bd = document.getElementById('owner-import-backdrop');
+  if (!bd) return;
+  bd.style.display = 'flex';
+  bd.classList.add('is-open');
+  if (window.MheroModalLock && typeof window.MheroModalLock.sync === 'function') {
+    window.MheroModalLock.sync();
+  }
+}
+
+function closeOwnerImportModal() {
+  const bd = document.getElementById('owner-import-backdrop');
+  if (!bd) return;
+  bd.style.display = 'none';
+  bd.classList.remove('is-open');
+  if (window.MheroModalLock && typeof window.MheroModalLock.sync === 'function') {
+    window.MheroModalLock.sync();
+  }
+}
+
+async function submitOwnerImport() {
+  const f1 = document.getElementById('imp-vehicle-files');
+  const f2 = document.getElementById('imp-customer-info');
+  const f3 = document.getElementById('imp-customer-vehicles');
+  const fd = new FormData();
+  let count = 0;
+  if (f1 && f1.files && f1.files[0]) { fd.append('vehicle_files', f1.files[0]); count++; }
+  if (f2 && f2.files && f2.files[0]) { fd.append('customer_info', f2.files[0]); count++; }
+  if (f3 && f3.files && f3.files[0]) { fd.append('customer_vehicles', f3.files[0]); count++; }
+  if (!count) {
+    AntFeedback.message.warning('请至少选择一份 .xlsx 文件');
+    return;
+  }
+  const btn = document.getElementById('btn-submit-owner-import');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fetch('/api/v1/owners/import', { method: 'POST', body: fd });
+    const d = await r.json();
+    if (!r.ok || d.ok === false) {
+      AntFeedback.notification.error({ title: '导入失败', description: d.message || d.error || '请检查文件格式' });
+      return;
+    }
+    AntFeedback.message.success(d.message || '导入成功');
+    if (f1) f1.value = '';
+    if (f2) f2.value = '';
+    if (f3) f3.value = '';
+    closeOwnerImportModal();
+    refresh();
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function refresh() {

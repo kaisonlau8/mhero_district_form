@@ -266,7 +266,10 @@ def crawl(
 
             _validate_logged_in(page)
             goto_dms_route(page, CUSTOMER_VEHICLES_ROUTE, timeout_ms=60_000)
-            page.wait_for_timeout(2_000)
+            page.wait_for_timeout(1_500)
+            from crawl_owner_archives import reset_and_clear_filters
+
+            reset_and_clear_filters(page)
             _click_query(page)
             total_rows = _read_total_rows(page)
             print(f"  Query total rows: {total_rows}")

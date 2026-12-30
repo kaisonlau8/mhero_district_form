@@ -23,6 +23,8 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
+import urllib.error
+import urllib.request
 
 import openpyxl
 
@@ -167,6 +169,115 @@ def apply_store_groups_to_records(records: list[dict[str, Any]]) -> list[dict[st
     return [apply_store_groups_to_record(r) for r in records]
 
 
+def apply_store_groups_to_owner_vehicle_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """对「车辆档案」记录批量应用最新「门店关联」映射（解析交付门店，保留 raw_delivery_store_name）。"""
+    if not records or not _sg_available():
+        return records
+    memo: dict[str, dict[str, Any] | None] = {}
+    out_list: list[dict[str, Any]] = []
+    for rec in records:
+        if not isinstance(rec, dict):
+            out_list.append(rec)
+            continue
+        raw_name = str(
+            rec["raw_delivery_store_name"]
+            if "raw_delivery_store_name" in rec
+            else (rec.get("delivery_store_name") or "")
+        ).strip()
+        if raw_name not in memo:
+            memo[raw_name] = _resolve_store_via_groups("", raw_name) if raw_name else None
+        resolved = memo[raw_name]
+        item = dict(rec)
+        item["raw_delivery_store_name"] = raw_name
+        if resolved is not None and resolved["status"] == "mapped":
+            item["delivery_store_code"] = resolved["code"]
+            item["delivery_store_name"] = resolved["name"]
+            item["region"] = resolved["region"]
+            item["store_mapping_status"] = "mapped"
+        elif resolved is not None:
+            item["delivery_store_code"] = ""
+            item["delivery_store_name"] = raw_name
+            item["region"] = ""
+            item["store_mapping_status"] = resolved["status"]
+        else:
+            item["delivery_store_code"] = ""
+            item["delivery_store_name"] = raw_name
+            item["region"] = ""
+            item.pop("store_mapping_status", None)
+        out_list.append(item)
+    return out_list
+
+
+def apply_store_groups_to_owner_cv_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """对「客户车辆关系」记录批量应用最新「门店关联」映射（同步规范化所属门店与交付门店，保留全部 raw_* 字段）。"""
+    if not records or not _sg_available():
+        return records
+    memo: dict[tuple[str, str], dict[str, Any] | None] = {}
+    out_list: list[dict[str, Any]] = []
+
+    def _lookup(c: str, n: str) -> dict[str, Any] | None:
+        key = (c, n)
+        if key not in memo:
+            memo[key] = _resolve_store_via_groups(c, n) if (c or n) else None
+        return memo[key]
+
+    for rec in records:
+        if not isinstance(rec, dict):
+            out_list.append(rec)
+            continue
+        raw_sc = str(rec["raw_store_code"] if "raw_store_code" in rec else (rec.get("store_code") or "")).strip()
+        raw_sn = str(rec["raw_store_name"] if "raw_store_name" in rec else (rec.get("store_name") or "")).strip()
+        raw_dc = str(
+            rec["raw_delivery_store_code"]
+            if "raw_delivery_store_code" in rec
+            else (rec.get("delivery_store_code") or "")
+        ).strip()
+        raw_dn = str(
+            rec["raw_delivery_store_name"]
+            if "raw_delivery_store_name" in rec
+            else (rec.get("delivery_store_name") or "")
+        ).strip()
+
+        item = dict(rec)
+        item["raw_store_code"] = raw_sc
+        item["raw_store_name"] = raw_sn
+        item["raw_delivery_store_code"] = raw_dc
+        item["raw_delivery_store_name"] = raw_dn
+
+        res_own = _lookup(raw_sc, raw_sn)
+        res_del = _lookup(raw_dc, raw_dn)
+
+        if res_own is not None and res_own["status"] == "mapped":
+            item["store_code"] = res_own["code"]
+            item["store_name"] = res_own["name"]
+            item["region"] = res_own["region"]
+            item["store_mapping_status"] = "mapped"
+        elif res_own is not None:
+            item["store_code"] = raw_sc
+            item["store_name"] = raw_sn
+            item["region"] = ""
+            item["store_mapping_status"] = res_own["status"]
+        else:
+            item["store_code"] = raw_sc
+            item["store_name"] = raw_sn
+            item["region"] = ""
+            item.pop("store_mapping_status", None)
+
+        if res_del is not None and res_del["status"] == "mapped":
+            item["delivery_store_code"] = res_del["code"]
+            item["delivery_store_name"] = res_del["name"]
+            if not item.get("region") and res_del["region"]:
+                item["region"] = res_del["region"]
+            if not item.get("store_mapping_status"):
+                item["store_mapping_status"] = "mapped"
+        else:
+            item["delivery_store_code"] = raw_dc
+            item["delivery_store_name"] = raw_dn
+
+        out_list.append(item)
+    return out_list
+
+
 def _collect_store_groups_regions() -> dict[str, str]:
     """从实时「门店关联」提取标准门店编码与已关联旧店编码 -> 售后区域映射。"""
     sg = _sg_module()
@@ -218,11 +329,50 @@ DATASET_SPECS: dict[str, dict[str, Any]] = {
     "customer_vehicle_relations": {
         "id": "customer_vehicle_relations",
         "label": "客户车辆关系",
-        "json_file": "",
+        "json_file": "owner_customer_vehicles.json",
         "xlsx_file": "customer_vehicle_relations_latest.xlsx",
         "download_prefixes": ("客户车辆关系", "customer_vehicles"),
         "syncable": True,
-        "has_records": False,
+        "has_records": True,
+        "cadence": "weekly",
+        "schedule_hint": "每周一 03:30",
+        "restricted": True,
+    },
+    "owner_vehicle_files": {
+        "id": "owner_vehicle_files",
+        "label": "车辆档案",
+        "json_file": "owner_vehicle_files.json",
+        "xlsx_file": "owner_vehicle_files_latest.xlsx",
+        "download_prefixes": ("车辆档案",),
+        "syncable": True,
+        "has_records": True,
+        "cadence": "weekly",
+        "schedule_hint": "每周一 03:30",
+        "restricted": True,
+    },
+    "owner_customer_info": {
+        "id": "owner_customer_info",
+        "label": "客户信息",
+        "json_file": "owner_customer_info.json",
+        "xlsx_file": "owner_customer_info_latest.xlsx",
+        "download_prefixes": ("客户信息",),
+        "syncable": True,
+        "has_records": True,
+        "cadence": "weekly",
+        "schedule_hint": "每周一 03:30",
+        "restricted": True,
+    },
+    "owner_customer_vehicles": {
+        "id": "owner_customer_vehicles",
+        "label": "客户车辆关系",
+        "json_file": "owner_customer_vehicles.json",
+        "xlsx_file": "owner_customer_vehicles_latest.xlsx",
+        "download_prefixes": ("客户车辆关系", "customer_vehicles"),
+        "syncable": True,
+        "has_records": True,
+        "cadence": "weekly",
+        "schedule_hint": "每周一 03:30",
+        "restricted": True,
     },
     "spare_parts_stock": {
         "id": "spare_parts_stock",
@@ -289,10 +439,18 @@ DATASET_SPECS: dict[str, dict[str, Any]] = {
     },
 }
 
+OWNER_ARCHIVE_DATASETS: tuple[str, ...] = (
+    "owner_vehicle_files",
+    "owner_customer_info",
+    "owner_customer_vehicles",
+)
+
 DASHBOARD_DATASET_ORDER = (
     "maintenance_reminders",
     "accident_repair_orders",
-    "customer_vehicle_relations",
+    "owner_vehicle_files",
+    "owner_customer_info",
+    "owner_customer_vehicles",
     "spare_parts_stock",
     "first_maintenance",
     "second_maintenance",
@@ -314,27 +472,34 @@ def _tmp_path(target: Path) -> Path:
     return target.parent / f".{target.name}.{os.getpid()}.{threading.get_ident()}.tmp"
 
 
-def _atomic_write_bytes(target: Path, content: bytes) -> None:
+def _atomic_write_bytes(target: Path, content: bytes, *, mode: int | None = None) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = _tmp_path(target)
     try:
         tmp.write_bytes(content)
+        if mode is not None:
+            os.chmod(tmp, mode)
         os.replace(tmp, target)
     finally:
         if tmp.exists():
             tmp.unlink(missing_ok=True)
 
 
-def _atomic_write_json(target: Path, payload: Any) -> None:
-    text = json.dumps(payload, ensure_ascii=False, indent=2, default=str) + "\n"
-    _atomic_write_bytes(target, text.encode("utf-8"))
+def _atomic_write_json(target: Path, payload: Any, *, mode: int | None = None, compact: bool = False) -> None:
+    if compact:
+        text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str) + "\n"
+    else:
+        text = json.dumps(payload, ensure_ascii=False, indent=2, default=str) + "\n"
+    _atomic_write_bytes(target, text.encode("utf-8"), mode=mode)
 
 
-def _atomic_copy(src: Path, dst: Path) -> None:
+def _atomic_copy(src: Path, dst: Path, *, mode: int | None = None) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = _tmp_path(dst)
     try:
         shutil.copy2(src, tmp)
+        if mode is not None:
+            os.chmod(tmp, mode)
         os.replace(tmp, dst)
     finally:
         if tmp.exists():
@@ -500,6 +665,8 @@ def load_catalog(
             "has_json": has_json,
             "has_xlsx": has_xlsx,
             "syncable": bool(spec["syncable"]),
+            "cadence": str(spec.get("cadence") or "daily"),
+            "schedule_hint": str(spec.get("schedule_hint") or "每日"),
             "last_error": str(meta.get("last_error") or ""),
         }
         items.append(item)
@@ -811,33 +978,224 @@ def publish_accident_orders_xlsx(
     return {**meta, "xlsx_path": str(dst_xlsx), "json_path": str(dst_json)}
 
 
-def publish_customer_vehicles_xlsx(
+_OWNER_VF_REQUIRED = ("VIN", "车系", "售后车系", "车型", "基础车型名称", "交付门店")
+_OWNER_CI_REQUIRED = ("客户编号", "客户姓名", "联系电话", "客户类型")
+_OWNER_CV_REQUIRED = ("VIN", "所属门店编码", "交付门店编码", "车主电话", "数据类型")
+
+
+def _clean_date_str(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, datetime):
+        return value.strftime("%Y-%m-%d %H:%M:%S")
+    if isinstance(value, date):
+        return value.strftime("%Y-%m-%d")
+    text = _cell_str(value)
+    if text.endswith(".0") and len(text) == 21 and text[4] == "-" and text[7] == "-":
+        text = text[:-2]
+    return text
+
+
+def parse_owner_vehicle_files_xlsx(xlsx_path: str | Path) -> list[dict[str, Any]]:
+    """解析 DMS「车辆档案」Excel（12 列），输出标准化记录列表并实时应用门店关联。"""
+    path = Path(xlsx_path).expanduser().resolve()
+    if not path.is_file():
+        raise FileNotFoundError(f"车辆档案文件不存在: {path}")
+
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    try:
+        ws = wb[wb.sheetnames[0]]
+        if hasattr(ws, "reset_dimensions"):
+            ws.reset_dimensions()
+        rows_iter = ws.iter_rows(values_only=True)
+        try:
+            header_raw = next(rows_iter)
+        except StopIteration:
+            raise ValueError(f"车辆档案工作簿缺少必要列: {list(_OWNER_VF_REQUIRED)}")
+        headers = [_cell_str(h) for h in header_raw]
+        idx = {name: i for i, name in enumerate(headers) if name}
+        missing = [c for c in _OWNER_VF_REQUIRED if c not in idx]
+        if missing:
+            raise ValueError(f"车辆档案工作簿缺少必要列: {missing}")
+
+        def _get(row: tuple, col: str) -> Any:
+            pos = idx.get(col)
+            return row[pos] if (pos is not None and pos < len(row)) else None
+
+        records: list[dict[str, Any]] = []
+        for row in rows_iter:
+            if not row:
+                continue
+            vin = _cell_str(_get(row, "VIN")).upper()
+            if not vin:
+                continue
+            records.append(
+                {
+                    "vin": vin,
+                    "series": _cell_str(_get(row, "车系")),
+                    "aftersales_series": _cell_str(_get(row, "售后车系")),
+                    "model": _cell_str(_get(row, "车型")),
+                    "base_model_name": _cell_str(_get(row, "基础车型名称")),
+                    "plate_no": _cell_str(_get(row, "车牌号")),
+                    "color": _cell_str(_get(row, "车身颜色")),
+                    "delivery_date": _clean_date_str(_get(row, "交付日期")),
+                    "production_date": _clean_date_str(_get(row, "生产日期")),
+                    "vip_attr": _cell_str(_get(row, "VIP属性")),
+                    "vip_level": _cell_str(_get(row, "VIP等级")),
+                    "delivery_store_name": _cell_str(_get(row, "交付门店")),
+                }
+            )
+        return apply_store_groups_to_owner_vehicle_records(records)
+    finally:
+        wb.close()
+
+
+def parse_owner_customer_info_xlsx(xlsx_path: str | Path) -> list[dict[str, Any]]:
+    """解析 DMS「客户信息」Excel（8 列），输出标准化记录列表。"""
+    path = Path(xlsx_path).expanduser().resolve()
+    if not path.is_file():
+        raise FileNotFoundError(f"客户信息文件不存在: {path}")
+
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    try:
+        ws = wb[wb.sheetnames[0]]
+        if hasattr(ws, "reset_dimensions"):
+            ws.reset_dimensions()
+        rows_iter = ws.iter_rows(values_only=True)
+        try:
+            header_raw = next(rows_iter)
+        except StopIteration:
+            raise ValueError(f"客户信息工作簿缺少必要列: {list(_OWNER_CI_REQUIRED)}")
+        headers = [_cell_str(h) for h in header_raw]
+        idx = {name: i for i, name in enumerate(headers) if name}
+        missing = [c for c in _OWNER_CI_REQUIRED if c not in idx]
+        if missing:
+            raise ValueError(f"客户信息工作簿缺少必要列: {missing}")
+
+        def _get(row: tuple, col: str) -> Any:
+            pos = idx.get(col)
+            return row[pos] if (pos is not None and pos < len(row)) else None
+
+        records: list[dict[str, Any]] = []
+        for row in rows_iter:
+            if not row:
+                continue
+            cid = _cell_str(_get(row, "客户编号"))
+            if not cid:
+                continue
+            records.append(
+                {
+                    "customer_id": cid,
+                    "customer_name": _cell_str(_get(row, "客户姓名")),
+                    "phone": _cell_str(_get(row, "联系电话")),
+                    "customer_type": _cell_str(_get(row, "客户类型")),
+                    "gender": _cell_str(_get(row, "性别")),
+                    "customer_attr": _cell_str(_get(row, "客户属性")),
+                    "id_type": _cell_str(_get(row, "证件类型")),
+                    "address": _cell_str(_get(row, "客户地址")),
+                }
+            )
+        return records
+    finally:
+        wb.close()
+
+
+def parse_owner_customer_vehicles_xlsx(xlsx_path: str | Path) -> list[dict[str, Any]]:
+    """解析 DMS「客户车辆关系」Excel（22 列），输出标准化记录列表并实时应用门店关联。"""
+    path = Path(xlsx_path).expanduser().resolve()
+    if not path.is_file():
+        raise FileNotFoundError(f"客户车辆关系文件不存在: {path}")
+
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    try:
+        ws = wb[wb.sheetnames[0]]
+        if hasattr(ws, "reset_dimensions"):
+            ws.reset_dimensions()
+        rows_iter = ws.iter_rows(values_only=True)
+        try:
+            header_raw = next(rows_iter)
+        except StopIteration:
+            raise ValueError(f"客户车辆关系工作簿缺少必要列: {list(_OWNER_CV_REQUIRED)}")
+        headers = [_cell_str(h) for h in header_raw]
+        idx = {name: i for i, name in enumerate(headers) if name}
+        missing = [c for c in _OWNER_CV_REQUIRED if c not in idx]
+        if missing:
+            raise ValueError(f"客户车辆关系工作簿缺少必要列: {missing}")
+
+        def _get(row: tuple, col: str) -> Any:
+            pos = idx.get(col)
+            return row[pos] if (pos is not None and pos < len(row)) else None
+
+        records: list[dict[str, Any]] = []
+        for row in rows_iter:
+            if not row:
+                continue
+            vin = _cell_str(_get(row, "VIN")).upper()
+            if not vin:
+                continue
+            records.append(
+                {
+                    "vin": vin,
+                    "brand": _cell_str(_get(row, "车辆品牌")),
+                    "aftersales_series": _cell_str(_get(row, "售后车系")),
+                    "series_name": _cell_str(_get(row, "车系名称")),
+                    "model_name": _cell_str(_get(row, "车型名称")),
+                    "sales_model": _cell_str(_get(row, "销售车型")),
+                    "plate_no": _cell_str(_get(row, "车牌号")),
+                    "driver_id": _cell_str(_get(row, "用车人ID")),
+                    "driver_name": _cell_str(_get(row, "用车人姓名")),
+                    "driver_phone": _cell_str(_get(row, "用车人电话")),
+                    "store_code": _cell_str(_get(row, "所属门店编码")),
+                    "store_name": _cell_str(_get(row, "所属门店名称")),
+                    "delivery_store_code": _cell_str(_get(row, "交付门店编码")),
+                    "delivery_store_name": _cell_str(_get(row, "交付门店名称")),
+                    "owner_name": _cell_str(_get(row, "车主姓名/企业名称")),
+                    "owner_phone": _cell_str(_get(row, "车主电话")),
+                    "owner_id": _cell_str(_get(row, "车主ID")),
+                    "data_type": _cell_str(_get(row, "数据类型")),
+                    "vip_attr": _cell_str(_get(row, "VIP属性")),
+                    "vip_level": _cell_str(_get(row, "VIP等级")),
+                    "abnormal_tag": _cell_str(_get(row, "异常车辆标签")),
+                    "created_at": _clean_date_str(_get(row, "创建时间")),
+                }
+            )
+        return apply_store_groups_to_owner_cv_records(records)
+    finally:
+        wb.close()
+
+
+def publish_owner_vehicle_files_xlsx(
     xlsx_path: str | Path,
     *,
     data_dir: Path | None = None,
     plugin_root: Path | None = None,
     synced_at: str | None = None,
 ) -> dict[str, Any]:
-    from crawl_customer_vehicles import verify_customer_vehicles_xlsx
-
     src = Path(xlsx_path).expanduser().resolve()
-    if not src.is_file():
-        raise FileNotFoundError(f"客户车辆关系文件不存在: {src}")
     target_dir = data_dir or get_dms_data_dir(plugin_root)
-    spec = DATASET_SPECS["customer_vehicle_relations"]
-    verified = verify_customer_vehicles_xlsx(src)
-    if verified["missing"]:
-        raise ValueError(f"客户车辆关系工作簿缺少必要列: {verified['missing']}")
+    spec = DATASET_SPECS["owner_vehicle_files"]
+    records = parse_owner_vehicle_files_xlsx(src)
     stamp = synced_at or beijing_strftime("%Y-%m-%d %H:%M:%S")
+    payload = {
+        "dataset": "owner_vehicle_files",
+        "label": spec["label"],
+        "synced_at": stamp,
+        "snapshot_date": stamp[:10],
+        "source_file": src.name,
+        "record_count": len(records),
+        "records": records,
+    }
     dst_xlsx = target_dir / spec["xlsx_file"]
-    _atomic_copy(src, dst_xlsx)
+    dst_json = target_dir / spec["json_file"]
+    _atomic_copy(src, dst_xlsx, mode=0o600)
+    _atomic_write_json(dst_json, payload, mode=0o600, compact=True)
     meta = update_catalog_entry(
-        "customer_vehicle_relations",
+        "owner_vehicle_files",
         {
             "status": "ok",
             "synced_at": stamp,
             "snapshot_date": stamp[:10],
-            "record_count": verified["rows"],
+            "record_count": len(records),
             "size_bytes": dst_xlsx.stat().st_size,
             "sha256": _sha256_file(dst_xlsx),
             "source_file": src.name,
@@ -845,7 +1203,228 @@ def publish_customer_vehicles_xlsx(
         },
         data_dir=target_dir,
     )
-    return {**meta, "xlsx_path": str(dst_xlsx)}
+    return {**meta, "xlsx_path": str(dst_xlsx), "json_path": str(dst_json)}
+
+
+def publish_owner_customer_info_xlsx(
+    xlsx_path: str | Path,
+    *,
+    data_dir: Path | None = None,
+    plugin_root: Path | None = None,
+    synced_at: str | None = None,
+) -> dict[str, Any]:
+    src = Path(xlsx_path).expanduser().resolve()
+    target_dir = data_dir or get_dms_data_dir(plugin_root)
+    spec = DATASET_SPECS["owner_customer_info"]
+    records = parse_owner_customer_info_xlsx(src)
+    stamp = synced_at or beijing_strftime("%Y-%m-%d %H:%M:%S")
+    payload = {
+        "dataset": "owner_customer_info",
+        "label": spec["label"],
+        "synced_at": stamp,
+        "snapshot_date": stamp[:10],
+        "source_file": src.name,
+        "record_count": len(records),
+        "records": records,
+    }
+    dst_xlsx = target_dir / spec["xlsx_file"]
+    dst_json = target_dir / spec["json_file"]
+    _atomic_copy(src, dst_xlsx, mode=0o600)
+    _atomic_write_json(dst_json, payload, mode=0o600, compact=True)
+    meta = update_catalog_entry(
+        "owner_customer_info",
+        {
+            "status": "ok",
+            "synced_at": stamp,
+            "snapshot_date": stamp[:10],
+            "record_count": len(records),
+            "size_bytes": dst_xlsx.stat().st_size,
+            "sha256": _sha256_file(dst_xlsx),
+            "source_file": src.name,
+            "last_error": "",
+        },
+        data_dir=target_dir,
+    )
+    return {**meta, "xlsx_path": str(dst_xlsx), "json_path": str(dst_json)}
+
+
+def publish_owner_customer_vehicles_xlsx(
+    xlsx_path: str | Path,
+    *,
+    data_dir: Path | None = None,
+    plugin_root: Path | None = None,
+    synced_at: str | None = None,
+) -> dict[str, Any]:
+    src = Path(xlsx_path).expanduser().resolve()
+    target_dir = data_dir or get_dms_data_dir(plugin_root)
+    spec = DATASET_SPECS["owner_customer_vehicles"]
+    legacy_spec = DATASET_SPECS["customer_vehicle_relations"]
+    records = parse_owner_customer_vehicles_xlsx(src)
+    stamp = synced_at or beijing_strftime("%Y-%m-%d %H:%M:%S")
+    payload = {
+        "dataset": "owner_customer_vehicles",
+        "label": spec["label"],
+        "synced_at": stamp,
+        "snapshot_date": stamp[:10],
+        "source_file": src.name,
+        "record_count": len(records),
+        "records": records,
+    }
+    dst_xlsx = target_dir / spec["xlsx_file"]
+    dst_json = target_dir / spec["json_file"]
+    legacy_xlsx = target_dir / legacy_spec["xlsx_file"]
+    _atomic_copy(src, dst_xlsx, mode=0o600)
+    _atomic_copy(src, legacy_xlsx, mode=0o600)
+    _atomic_write_json(dst_json, payload, mode=0o600, compact=True)
+    sha = _sha256_file(dst_xlsx)
+    size_b = dst_xlsx.stat().st_size
+    entry = {
+        "status": "ok",
+        "synced_at": stamp,
+        "snapshot_date": stamp[:10],
+        "record_count": len(records),
+        "size_bytes": size_b,
+        "sha256": sha,
+        "source_file": src.name,
+        "last_error": "",
+    }
+    meta = update_catalog_entry("owner_customer_vehicles", entry, data_dir=target_dir)
+    update_catalog_entry("customer_vehicle_relations", entry, data_dir=target_dir)
+    return {**meta, "xlsx_path": str(dst_xlsx), "json_path": str(dst_json)}
+
+
+def publish_customer_vehicles_xlsx(
+    xlsx_path: str | Path,
+    *,
+    data_dir: Path | None = None,
+    plugin_root: Path | None = None,
+    synced_at: str | None = None,
+) -> dict[str, Any]:
+    """向后兼容入口：同步发布 customer_vehicle_relations 与 owner_customer_vehicles。"""
+    meta = publish_owner_customer_vehicles_xlsx(
+        xlsx_path, data_dir=data_dir, plugin_root=plugin_root, synced_at=synced_at
+    )
+    target_dir = data_dir or get_dms_data_dir(plugin_root)
+    return {**meta, "id": "customer_vehicle_relations", "xlsx_path": str(target_dir / DATASET_SPECS["customer_vehicle_relations"]["xlsx_file"])}
+
+
+def _should_notify_groups(notify_groups: bool | None, notify_groups_fn: Callable[..., dict[str, Any]] | None) -> bool:
+    if notify_groups is False:
+        return False
+    if os.getenv("MHERO_GROUPS_NOTIFY_DISABLE", "").strip().lower() in {"1", "true", "yes", "on"}:
+        return False
+    if notify_groups is True or notify_groups_fn is not None:
+        return True
+    if os.getenv("PYTEST_CURRENT_TEST") and not os.getenv("MHERO_GROUPS_URL", "").strip():
+        return False
+    return True
+
+
+def notify_groups_owners_sync(
+    *,
+    data_dir: Path | None = None,
+    plugin_root: Path | None = None,
+    source: str = "dms-weekly",
+    reset: bool = True,
+    timeout_seconds: float = 180.0,
+) -> dict[str, Any]:
+    """通知分群系统（m-hero-groups）从最新 DMS 三表执行车主档案全量重置清洗；失败仅记告警，不阻断落盘。"""
+    target_dir = data_dir or get_dms_data_dir(plugin_root)
+    files: dict[str, str] = {}
+    for field_name, ds_id in (
+        ("vehicle_files", "owner_vehicle_files"),
+        ("customer_info", "owner_customer_info"),
+        ("customer_vehicles", "owner_customer_vehicles"),
+    ):
+        p = target_dir / DATASET_SPECS[ds_id]["xlsx_file"]
+        if p.is_file():
+            files[field_name] = str(p)
+
+    base = (os.getenv("MHERO_GROUPS_URL") or "http://127.0.0.1:9016").strip().rstrip("/")
+    if "/api/v1/" in base:
+        base = base.split("/api/v1/", 1)[0].rstrip("/")
+    endpoint = f"{base}/api/v1/owners/sync-from-dms"
+    token = (os.getenv("MHERO_GROUPS_TOKEN") or "").strip()
+
+    headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "Accept": "application/json",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+        headers["X-MHero-Token"] = token
+
+    body = json.dumps(
+        {
+            "source": str(source or "dms-weekly"),
+            "reset": bool(reset),
+            "files": files,
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+
+    req = urllib.request.Request(endpoint, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=float(timeout_seconds)) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            try:
+                parsed = json.loads(raw) if raw else {}
+            except ValueError:
+                parsed = {"raw": raw[:300]}
+            ok = bool(parsed.get("ok", True)) if isinstance(parsed, dict) else True
+            return {"ok": ok, "status": resp.status, "endpoint": endpoint, "response": parsed}
+    except urllib.error.HTTPError as exc:
+        detail = redact_text(exc.read().decode("utf-8", errors="replace"))[:300]
+        print(f"[WARN] notify m-hero-groups owners sync failed (HTTP {exc.code}): {detail}")
+        return {"ok": False, "status": exc.code, "endpoint": endpoint, "error": f"HTTP {exc.code}: {detail}"}
+    except Exception as exc:  # noqa: BLE001
+        err = redact_text(str(exc))[:300]
+        print(f"[WARN] notify m-hero-groups owners sync failed: {err}")
+        return {"ok": False, "endpoint": endpoint, "error": err}
+
+
+def import_owner_archives_from_files(
+    *,
+    vehicle_files: str | Path | None = None,
+    customer_info: str | Path | None = None,
+    customer_vehicles: str | Path | None = None,
+    data_dir: Path | None = None,
+    plugin_root: Path | None = None,
+    notify_groups: bool | None = None,
+    notify_groups_fn: Callable[..., dict[str, Any]] | None = None,
+    source: str = "dms-import",
+) -> dict[str, Any]:
+    """从本地/上传的 Excel 导入车主与车辆三表至中台快照（0600 权限），并按需自动通知分群系统。"""
+    target_dir = data_dir or get_dms_data_dir(plugin_root)
+    published: dict[str, Any] = {}
+    errors: dict[str, str] = {}
+
+    mapping = (
+        ("owner_vehicle_files", vehicle_files, publish_owner_vehicle_files_xlsx),
+        ("owner_customer_info", customer_info, publish_owner_customer_info_xlsx),
+        ("owner_customer_vehicles", customer_vehicles, publish_owner_customer_vehicles_xlsx),
+    )
+    provided = [(ds_id, p, fn) for ds_id, p, fn in mapping if p is not None and str(p).strip()]
+    if not provided:
+        raise ValueError("请至少提供一份有效的数据表格（车辆档案 / 客户信息 / 客户车辆关系）")
+
+    for ds_id, path_val, pub_fn in provided:
+        try:
+            published[ds_id] = pub_fn(path_val, data_dir=target_dir, plugin_root=plugin_root)
+        except Exception as exc:  # noqa: BLE001
+            errors[ds_id] = str(exc)
+
+    groups_notify: dict[str, Any] | None = None
+    if published and not errors and _should_notify_groups(notify_groups, notify_groups_fn):
+        fn = notify_groups_fn or notify_groups_owners_sync
+        groups_notify = fn(data_dir=target_dir, plugin_root=plugin_root, source=source, reset=True)
+
+    return {
+        "ok": not errors,
+        "published": published,
+        "errors": errors,
+        "groups_notify": groups_notify,
+    }
 
 
 def publish_workbook_dataset(
@@ -862,6 +1441,18 @@ def publish_workbook_dataset(
         )
     if dataset_id == "accident_repair_orders":
         return publish_accident_orders_xlsx(
+            xlsx_path, data_dir=data_dir, plugin_root=plugin_root, synced_at=synced_at
+        )
+    if dataset_id == "owner_vehicle_files":
+        return publish_owner_vehicle_files_xlsx(
+            xlsx_path, data_dir=data_dir, plugin_root=plugin_root, synced_at=synced_at
+        )
+    if dataset_id == "owner_customer_info":
+        return publish_owner_customer_info_xlsx(
+            xlsx_path, data_dir=data_dir, plugin_root=plugin_root, synced_at=synced_at
+        )
+    if dataset_id == "owner_customer_vehicles":
+        return publish_owner_customer_vehicles_xlsx(
             xlsx_path, data_dir=data_dir, plugin_root=plugin_root, synced_at=synced_at
         )
     if dataset_id == "customer_vehicle_relations":
@@ -992,7 +1583,13 @@ def publish_from_district_download(
         )
         for ds_id, spec in DATASET_SPECS.items():
             prefixes = spec.get("download_prefixes") or ()
-            if not prefixes or ds_id in {"accident_repair_orders", "customer_vehicle_relations"}:
+            if not prefixes or ds_id in {
+                "accident_repair_orders",
+                "customer_vehicle_relations",
+                "owner_vehicle_files",
+                "owner_customer_info",
+                "owner_customer_vehicles",
+            }:
                 continue
             matched = next(
                 (p for p in candidates if any(p.name.startswith(pfx) for pfx in prefixes)),
@@ -1108,6 +1705,14 @@ def read_dataset_json(
                 if _sg_available():
                     payload = dict(payload)
                     payload["records"] = apply_store_groups_to_records(payload["records"])
+            elif dataset_id == "owner_vehicle_files" and isinstance(payload.get("records"), list):
+                if _sg_available():
+                    payload = dict(payload)
+                    payload["records"] = apply_store_groups_to_owner_vehicle_records(payload["records"])
+            elif dataset_id in {"owner_customer_vehicles", "customer_vehicle_relations"} and isinstance(payload.get("records"), list):
+                if _sg_available():
+                    payload = dict(payload)
+                    payload["records"] = apply_store_groups_to_owner_cv_records(payload["records"])
             elif dataset_id == "store_regions":
                 sg_regions = _collect_store_groups_regions()
                 if sg_regions:
@@ -1201,6 +1806,7 @@ def sync_dataset(
     year: int | None = None,
     quarter: int | None = None,
     notify_feishu: bool | None = None,
+    notify_groups: bool | None = None,
     schedule_id: str | None = None,
     if_stale_minutes: float = 0.0,
     lock_timeout_seconds: float = 600.0,
@@ -1212,6 +1818,8 @@ def sync_dataset(
     crawl_reminders_fn: Callable[..., dict[str, Any]] | None = None,
     crawl_accident_fn: Callable[..., dict[str, Any]] | None = None,
     crawl_customer_vehicles_fn: Callable[..., dict[str, Any]] | None = None,
+    crawl_owner_fn: Callable[..., dict[str, Any]] | None = None,
+    notify_groups_fn: Callable[..., dict[str, Any]] | None = None,
     run_district_fn: Callable[..., dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """统一执行指定数据集（或全量）DMS 同步并发布到中台目录。"""
@@ -1219,6 +1827,10 @@ def sync_dataset(
         "maintenance_reminders",
         "accident_repair_orders",
         "customer_vehicle_relations",
+        "owner_vehicle_files",
+        "owner_customer_info",
+        "owner_customer_vehicles",
+        "owner_archives",
         "district_reports",
         "all",
     }
@@ -1308,6 +1920,120 @@ def sync_dataset(
                 data_dir=target_dir,
             )
             return {"ok": False, "dataset": dataset, "error": err, "crawl": res}
+
+        if dataset in OWNER_ARCHIVE_DATASETS:
+            if crawl_owner_fn is None:
+                from crawl_owner_archives import crawl_dataset as _crawl_owner_ds
+
+                crawl_owner_fn = _crawl_owner_ds
+
+            out_dir = root / "download" / dataset
+            out_dir.mkdir(parents=True, exist_ok=True)
+            res = _run_with_retry(
+                lambda: crawl_owner_fn(
+                    dataset, output_dir=out_dir, schedule_id=schedule_id, plugin_root=root
+                ),
+                plugin_root=root,
+                max_attempts=max_attempts,
+                retry_backoff_seconds=retry_backoff_seconds,
+                recover=recover,
+            )
+            file_str = str(res.get("file") or "")
+            if res.get("status") in {"ok", "retried_ok"} and file_str and Path(file_str).is_file():
+                meta = publish_workbook_dataset(
+                    dataset, file_str, data_dir=target_dir, plugin_root=root
+                )
+                groups_notify = None
+                if _should_notify_groups(notify_groups, notify_groups_fn):
+                    all_three_ready = all(
+                        (target_dir / DATASET_SPECS[d]["xlsx_file"]).is_file()
+                        for d in OWNER_ARCHIVE_DATASETS
+                    )
+                    if all_three_ready:
+                        fn = notify_groups_fn or notify_groups_owners_sync
+                        groups_notify = fn(
+                            data_dir=target_dir,
+                            plugin_root=root,
+                            source=f"dms-{dataset}",
+                            reset=True,
+                        )
+                return {
+                    "ok": True,
+                    "dataset": dataset,
+                    "crawl": res,
+                    "meta": meta,
+                    "groups_notify": groups_notify,
+                }
+
+            label = DATASET_SPECS[dataset]["label"]
+            err = redact_text(str(res.get("error") or res.get("status") or f"{label}同步失败"))[:300]
+            update_catalog_entry(
+                dataset,
+                {"last_error": err, "last_attempt_at": beijing_strftime("%Y-%m-%d %H:%M:%S")},
+                data_dir=target_dir,
+            )
+            return {"ok": False, "dataset": dataset, "error": err, "crawl": res}
+
+        if dataset == "owner_archives":
+            if crawl_owner_fn is None:
+                from crawl_owner_archives import crawl_dataset as _crawl_owner_ds
+
+                crawl_owner_fn = _crawl_owner_ds
+
+            results_map: dict[str, Any] = {}
+            errors_list: list[str] = []
+            for ds_id in OWNER_ARCHIVE_DATASETS:
+                out_dir = root / "download" / ds_id
+                out_dir.mkdir(parents=True, exist_ok=True)
+                ds_res = _run_with_retry(
+                    lambda d=ds_id, od=out_dir: crawl_owner_fn(
+                        d, output_dir=od, schedule_id=schedule_id or "owner-archives-weekly", plugin_root=root
+                    ),
+                    plugin_root=root,
+                    max_attempts=max_attempts,
+                    retry_backoff_seconds=retry_backoff_seconds,
+                    recover=recover,
+                )
+                file_str = str(ds_res.get("file") or "")
+                if ds_res.get("status") in {"ok", "retried_ok"} and file_str and Path(file_str).is_file():
+                    meta = publish_workbook_dataset(
+                        ds_id, file_str, data_dir=target_dir, plugin_root=root
+                    )
+                    results_map[ds_id] = {"ok": True, "crawl": ds_res, "meta": meta}
+                else:
+                    label = DATASET_SPECS[ds_id]["label"]
+                    err = redact_text(str(ds_res.get("error") or ds_res.get("status") or f"{label}同步失败"))[:300]
+                    update_catalog_entry(
+                        ds_id,
+                        {"last_error": err, "last_attempt_at": beijing_strftime("%Y-%m-%d %H:%M:%S")},
+                        data_dir=target_dir,
+                    )
+                    results_map[ds_id] = {"ok": False, "crawl": ds_res, "error": err}
+                    errors_list.append(f"{label}：{err}")
+
+            all_ok = len(errors_list) == 0
+            groups_notify = None
+            if all_ok and _should_notify_groups(notify_groups, notify_groups_fn):
+                fn = notify_groups_fn or notify_groups_owners_sync
+                groups_notify = fn(
+                    data_dir=target_dir,
+                    plugin_root=root,
+                    source="dms-weekly" if schedule_id else "dms-manual",
+                    reset=True,
+                )
+
+            total_rows = sum(
+                int((results_map.get(d, {}).get("meta") or {}).get("record_count") or 0)
+                for d in OWNER_ARCHIVE_DATASETS
+            )
+            return {
+                "ok": all_ok,
+                "dataset": "owner_archives",
+                "datasets": results_map,
+                "meta": {"record_count": total_rows},
+                "groups_notify": groups_notify,
+                "error": "；".join(errors_list),
+            }
 
         if dataset == "customer_vehicle_relations":
             if crawl_customer_vehicles_fn is None:
