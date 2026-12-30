@@ -172,9 +172,23 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             return _mhero_policy.normalize_region(raw)
         return str(raw or "").strip()
 
+    _UNIFIED_GATEWAY_HOST = "sso-after-sales.m-hero.com"
+
+    def _request_host_only(request: Request | None) -> str:
+        if request is None:
+            return ""
+        raw = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip().lower()
+        if raw.startswith("["):
+            return raw.split("]")[0].lstrip("[")
+        return raw.split(":")[0]
+
+    def _hub_base_url(request: Request | None = None) -> str:
+        if _request_host_only(request) == _UNIFIED_GATEWAY_HOST:
+            return f"https://{_UNIFIED_GATEWAY_HOST}"
+        return (os.getenv("MHERO_AUTH_HUB_URL") or os.getenv("MHERO_HUB_URL") or DEFAULT_HUB_URL).strip().rstrip("/")
+
     def _hub_accounts_url(request: Request | None = None) -> str:
-        hub = (os.getenv("MHERO_AUTH_HUB_URL") or os.getenv("MHERO_HUB_URL") or DEFAULT_HUB_URL).strip().rstrip("/")
-        return f"{hub}/admin/accounts"
+        return f"{_hub_base_url(request)}/admin/accounts"
 
     class Principal:
         def __init__(
@@ -1610,7 +1624,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             row = service.provision_external(conn, ident)
         except AuthError as exc:
             if exc.status == 403:       # 账号已通过统一登录但没有开通本系统：友好页（返回黄页 / 退出登录），状态码仍为 403
-                return HTMLResponse(render_no_access(exc.display_name, "区域报表", os.getenv("MHERO_AUTH_HUB_URL", "").strip() or DEFAULT_HUB_URL,
+                return HTMLResponse(render_no_access(exc.display_name, "区域报表", _hub_base_url(request) + "/",
                                                      "/auth/oidc/logout", ds_dir=_DS_DIR), status_code=403, headers={"Cache-Control": "no-store"})
             return HTMLResponse(f"<meta name='viewport' content='width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover'><meta charset=utf-8><p>登录失败：{str(exc)[:200]}</p><p><a href='/login'>重新登录</a></p>", status_code=401)
         resp = RedirectResponse(safe_next(nxt), status_code=303)

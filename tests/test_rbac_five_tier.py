@@ -184,6 +184,52 @@ def test_admin_users_retired_redirect_and_write_403(rbac_env):
     assert "权限管理中心" in home_html
 
 
+def test_admin_users_redirect_prefers_unified_gateway_over_legacy_hub_env(rbac_env, monkeypatch):
+    """即便生产环境 MHERO_HUB_URL/MHERO_AUTH_HUB_URL 仍指向旧域名，经统一网关访问时仍固定跳统一网关权限中心。"""
+    gadmin = rbac_env["clients"]["gadmin"]
+    monkeypatch.setenv("MHERO_HUB_URL", "https://oa-m-hero.41box.com")
+    monkeypatch.setenv("MHERO_AUTH_HUB_URL", "https://oa-m-hero.41box.com")
+
+    # 1) X-Forwarded-Host 为统一网关时，302 与页面链接均强制指向 sso-after-sales.m-hero.com
+    r_xfh = gadmin.get(
+        "/admin/users",
+        headers={"X-Forwarded-Host": "sso-after-sales.m-hero.com"},
+        follow_redirects=False,
+    )
+    assert r_xfh.status_code == 302
+    assert r_xfh.headers["location"] == "https://sso-after-sales.m-hero.com/admin/accounts"
+
+    r_sub_xfh = gadmin.get(
+        "/admin/users/1/stores",
+        headers={"X-Forwarded-Host": "sso-after-sales.m-hero.com:443, 127.0.0.1"},
+        follow_redirects=False,
+    )
+    assert r_sub_xfh.status_code == 302
+    assert r_sub_xfh.headers["location"] == "https://sso-after-sales.m-hero.com/admin/accounts"
+
+    # 2) 直接 Host 为统一网关时同样固定指向 sso-after-sales.m-hero.com
+    r_host = gadmin.get(
+        "/admin/users",
+        headers={"Host": "sso-after-sales.m-hero.com"},
+        follow_redirects=False,
+    )
+    assert r_host.status_code == 302
+    assert r_host.headers["location"] == "https://sso-after-sales.m-hero.com/admin/accounts"
+
+    home_gw = gadmin.get("/", headers={"X-Forwarded-Host": "sso-after-sales.m-hero.com"}).text
+    assert "https://sso-after-sales.m-hero.com/admin/accounts" in home_gw
+    assert "oa-m-hero.41box.com" not in home_gw
+
+    # 3) 经旧域名访问时回退到 MHERO_HUB_URL
+    r_legacy = gadmin.get(
+        "/admin/users",
+        headers={"Host": "report-m-hero.41box.com"},
+        follow_redirects=False,
+    )
+    assert r_legacy.status_code == 302
+    assert r_legacy.headers["location"] == "https://oa-m-hero.41box.com/admin/accounts"
+
+
 def test_readonly_admin_global_read_zero_writes(rbac_env):
     ro = rbac_env["clients"]["roadmin"]
     code_d1 = rbac_env["code_d1"]
