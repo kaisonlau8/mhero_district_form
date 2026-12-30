@@ -14,9 +14,16 @@ from typing import Any
 from dotenv import load_dotenv
 
 try:
-    from mhero_auth.heroclaw import HeroClawClient, is_heroclaw_enabled
+    from mhero_auth.heroclaw import (
+        HeroClawClient,
+        ensure_card_action_button,
+        ensure_text_action_link,
+        is_heroclaw_enabled,
+    )
 except ImportError:  # pragma: no cover
     HeroClawClient = None  # type: ignore[assignment]
+    ensure_card_action_button = None  # type: ignore[assignment]
+    ensure_text_action_link = None  # type: ignore[assignment]
     is_heroclaw_enabled = lambda: False  # type: ignore[assignment]
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -141,14 +148,27 @@ def send_text_message(
     scene: str = "售后业务数据同步通知",
     rule_id: str = "",
     title: str = "",
+    action_url: str = "",
+    action_label: str = "",
+    event_type: str = "",
 ) -> dict:
+    final_text = text
+    if action_url:
+        if ensure_text_action_link is not None:
+            final_text = ensure_text_action_link(text, action_url, action_label or "进入 DMS 数据同步控制台")
+        elif action_url not in final_text:
+            lbl = action_label or "进入 DMS 数据同步控制台"
+            final_text = f"{final_text}\n{lbl}：{action_url}".strip()
     if HeroClawClient is not None and is_heroclaw_enabled():
         res = HeroClawClient("district").send_text(
             open_id,
-            text,
+            final_text,
             phone=phone,
             scene=scene,
             rule_id=rule_id,
+            event_type=event_type,
+            action_url=action_url,
+            action_label=action_label,
             title=title,
             recipient_name=recipient_name,
             recipient_role=recipient_role,
@@ -165,7 +185,7 @@ def send_text_message(
         payload={
             "receive_id": open_id,
             "msg_type": "text",
-            "content": json.dumps({"text": text}, ensure_ascii=False),
+            "content": json.dumps({"text": final_text}, ensure_ascii=False),
         },
     )
     return data.get("data") or {}
@@ -181,19 +201,48 @@ def send_card_message(
     scene: str = "售后业务数据同步通知",
     rule_id: str = "",
     title: str = "",
+    action_url: str = "",
+    action_label: str = "",
+    event_type: str = "",
 ) -> dict:
+    final_card = card
+    if action_url and isinstance(card, dict):
+        lbl = action_label or "进入 DMS 数据同步控制台"
+        if ensure_card_action_button is not None:
+            final_card = ensure_card_action_button(card, action_url, lbl)
+        else:
+            final_card = json.loads(json.dumps(card, ensure_ascii=False))
+            elements = list(final_card.get("elements") or [])
+            if not any(isinstance(el, dict) and el.get("tag") == "action" and el.get("actions") for el in elements):
+                elements.append(
+                    {
+                        "tag": "action",
+                        "actions": [
+                            {
+                                "tag": "button",
+                                "text": {"tag": "plain_text", "content": lbl},
+                                "type": "primary",
+                                "url": action_url,
+                            }
+                        ],
+                    }
+                )
+                final_card["elements"] = elements
     if HeroClawClient is not None and is_heroclaw_enabled():
         res = HeroClawClient("district").send_card(
             open_id,
-            card,
+            final_card,
             phone=phone,
             scene=scene,
             rule_id=rule_id,
+            event_type=event_type,
+            action_url=action_url,
+            action_label=action_label,
             title=title,
             recipient_name=recipient_name,
             recipient_role=recipient_role,
         )
-        if not res.get("notify_ok"):
+        if not res.get("notify_ok", res.get("ok")):
             raise RuntimeError(res.get("error") or "HeroClaw 发送卡片失败")
         return res.get("notify_result") or {"message_id": res.get("message_id", "")}
     data = _json_request(
@@ -203,7 +252,7 @@ def send_card_message(
         payload={
             "receive_id": open_id,
             "msg_type": "interactive",
-            "content": json.dumps(card, ensure_ascii=False),
+            "content": json.dumps(final_card, ensure_ascii=False),
         },
     )
     return data.get("data") or {}

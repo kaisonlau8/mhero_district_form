@@ -1815,6 +1815,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             NotifyConfigStore as _HCNotifyStore,
             dispatch_rule_to_recipients as _hc_dispatch_rule,
             is_heroclaw_enabled as _hc_is_enabled,
+            resolve_action_link as _hc_resolve_action_link,
         )
         from mhero_auth.notify_ui import (
             build_config_payload as _hc_build_cfg,
@@ -1829,6 +1830,26 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         _report_notify_store = _HCNotifyStore("report", _report_rules_path)
     except ImportError:  # pragma: no cover
         _report_notify_store = None
+        _hc_resolve_action_link = None
+
+    def _report_action_link(event_type: str = "") -> tuple[str, str]:
+        base = (os.getenv("MHERO_PUBLIC_BASE_URL") or "https://sso-after-sales.m-hero.com").strip().rstrip("/")
+        if event_type.startswith("exemption_"):
+            default_url, default_label = f"{base}/report/admin/exemptions", "处理豁免申请"
+        else:
+            default_url, default_label = f"{base}/report/", "查看区域报表"
+        if _hc_resolve_action_link is not None:
+            try:
+                return _hc_resolve_action_link(
+                    "report",
+                    event_type,
+                    action_url=default_url,
+                    action_label=default_label,
+                    base_url=base,
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        return default_url, default_label
 
     def _can_edit_report_notify(user) -> bool:
         return bool(user and user.role == "admin" and not getattr(user, "preview_admin", ""))
@@ -2001,6 +2022,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     "审批意见": review_note or ex_d.get("review_comment") or "无附加说明",
                     "报表周期": ex_d.get("request_snapshot") or "",
                 }
+                action_url, action_label = _report_action_link(trigger_type)
                 for rule in active_rules:
                     if trigger_type == "exemption_reviewed" and not _rule_matches_review_result(rule, eff_decision):
                         continue
@@ -2009,6 +2031,10 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                         rule,
                         context=ctx,
                         recipients=recips,
+                        origin_url=action_url,
+                        action_url=action_url,
+                        action_label=action_label,
+                        event_type=trigger_type,
                         biz_key=f"ex-{eid}",
                     )
         except Exception:  # noqa: BLE001
@@ -2026,6 +2052,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 "报表周期": str(period_label or ""),
                 "指标名称": report_kind,
             }
+            action_url, action_label = _report_action_link("report_published")
             for rule in active_rules:
                 rk = str((rule.get("trigger_params") or {}).get("report_kind") or "").strip()
                 if rk and "日报" in rk and "周报" not in rk and report_kind == "周报":
@@ -2037,6 +2064,10 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     rule,
                     context=ctx,
                     recipients=recips,
+                    origin_url=action_url,
+                    action_url=action_url,
+                    action_label=action_label,
+                    event_type="report_published",
                     biz_key=f"rpt-{report_kind}-{period_label}",
                 )
         except Exception:  # noqa: BLE001

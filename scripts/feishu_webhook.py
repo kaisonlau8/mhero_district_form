@@ -22,9 +22,12 @@ try:
         HeroClawClient,
         NotifyConfigStore,
         build_simple_feishu_card,
+        ensure_card_action_button,
+        ensure_text_action_link,
         is_heroclaw_enabled,
         normalize_mobile,
         render_template_text,
+        resolve_action_link,
     )
 except ImportError:  # pragma: no cover
     _todo_from_env = None  # type: ignore[assignment]
@@ -36,9 +39,12 @@ except ImportError:  # pragma: no cover
     HeroClawClient = None  # type: ignore[assignment]
     NotifyConfigStore = None  # type: ignore[assignment]
     build_simple_feishu_card = None  # type: ignore[assignment]
+    ensure_card_action_button = None  # type: ignore[assignment]
+    ensure_text_action_link = None  # type: ignore[assignment]
     is_heroclaw_enabled = lambda: False  # type: ignore[assignment]
     normalize_mobile = lambda p: "".join(ch for ch in str(p or "") if ch.isdigit())  # type: ignore[assignment]
     render_template_text = None  # type: ignore[assignment]
+    resolve_action_link = None  # type: ignore[assignment]
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 PLUGIN_ROOT = SCRIPT_DIR.parent
@@ -113,7 +119,65 @@ DEFAULT_WEBHOOK = (
     "https://open.feishu.cn/open-apis/bot/v2/hook/"
     "00329119-6957-4300-b9e8-81a260512bc1"
 )
-PUBLIC_BASE = os.getenv("PUBLIC_BASE_URL", "http://127.0.0.1:9003").rstrip("/")
+PUBLIC_BASE = (os.getenv("PUBLIC_BASE_URL") or "").strip().rstrip("/") or (
+    (os.getenv("MHERO_PUBLIC_BASE_URL") or "https://sso-after-sales.m-hero.com").strip().rstrip("/") + "/dms"
+)
+
+
+def _dms_action_link(event_type: str = "", *, action_url: str = "", action_label: str = "") -> tuple[str, str]:
+    base = (os.getenv("MHERO_PUBLIC_BASE_URL") or "https://sso-after-sales.m-hero.com").strip().rstrip("/")
+    default_url = f"{base}/dms/"
+    default_label = "进入 DMS 数据同步控制台"
+    if action_url and action_label:
+        return action_url, action_label
+    if resolve_action_link is not None:
+        try:
+            return resolve_action_link(
+                "dms",
+                event_type,
+                action_url=action_url or default_url,
+                action_label=action_label or default_label,
+                base_url=base,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+    return action_url or default_url, action_label or default_label
+
+
+def _append_link_to_text(text: str, action_url: str, action_label: str) -> str:
+    if not action_url:
+        return text
+    if ensure_text_action_link is not None:
+        return ensure_text_action_link(text, action_url, action_label)
+    if action_url in (text or ""):
+        return text
+    return f"{(text or '').rstrip()}\n{action_label}：{action_url}".strip()
+
+
+def _ensure_card_has_button(card: dict[str, Any], action_url: str, action_label: str) -> dict[str, Any]:
+    if not isinstance(card, dict) or not action_url:
+        return card
+    if ensure_card_action_button is not None:
+        return ensure_card_action_button(card, action_url, action_label)
+    out = json.loads(json.dumps(card, ensure_ascii=False))
+    elements = list(out.get("elements") or [])
+    has_action = any(isinstance(el, dict) and el.get("tag") == "action" and el.get("actions") for el in elements)
+    if not has_action:
+        elements.append(
+            {
+                "tag": "action",
+                "actions": [
+                    {
+                        "tag": "button",
+                        "text": {"tag": "plain_text", "content": action_label},
+                        "type": "primary",
+                        "url": action_url,
+                    }
+                ],
+            }
+        )
+        out["elements"] = elements
+    return out
 
 
 def webhook_url() -> str:
@@ -129,24 +193,39 @@ def post_webhook(
     rule_id: str = "",
     title: str = "",
     biz_key: str = "",
+    action_url: str = "",
+    action_label: str = "",
+    event_type: str = "",
 ) -> dict[str, Any]:
     url = (override_url or webhook_url()).strip()
     if not url:
         return {"ok": False, "error": "FEISHU_WEBHOOK_URL empty"}
+    eff_url, eff_label = _dms_action_link(event_type, action_url=action_url, action_label=action_label)
+    send_payload = json.loads(json.dumps(payload, ensure_ascii=False))
+    if isinstance(send_payload, dict):
+        if send_payload.get("msg_type") == "interactive" and isinstance(send_payload.get("card"), dict):
+            send_payload["card"] = _ensure_card_has_button(send_payload["card"], eff_url, eff_label)
+        elif send_payload.get("msg_type") == "text" and isinstance(send_payload.get("content"), dict):
+            send_payload["content"]["text"] = _append_link_to_text(
+                str(send_payload["content"].get("text") or ""), eff_url, eff_label
+            )
     if HeroClawClient is not None and is_heroclaw_enabled():
         try:
             res = HeroClawClient("district").send_webhook(
                 url,
-                payload,
+                send_payload,
                 scene=scene,
                 rule_id=rule_id,
+                event_type=event_type,
+                action_url=eff_url,
+                action_label=eff_label,
                 title=title,
                 biz_key=biz_key,
             )
             return {"ok": bool(res.get("notify_ok", res.get("ok"))), "response": res}
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": str(exc)}
-    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    data = json.dumps(send_payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
         url,
         data=data,
@@ -186,7 +265,10 @@ def build_pipeline_card(result: dict[str, Any]) -> dict[str, Any]:
     status_cn = "已完成" if ok else ("同步异常" if status else "未知")
     title = "区域报表已生成" if ok else "区域报表同步异常"
     template = "green" if ok else "red"
-    download_url = f"{PUBLIC_BASE}/api/report/latest"
+    dms_url, dms_label = _dms_action_link("sync_completed" if ok else "sync_failed")
+    env_pub = (os.getenv("PUBLIC_BASE_URL") or "").strip().rstrip("/")
+    dl_base = env_pub if (env_pub and "127.0.0.1" not in env_pub and "localhost" not in env_pub) else dms_url.rstrip("/")
+    download_url = f"{dl_base}/api/report/latest"
 
     lines = [
         f"**周期**：{year} Q{quarter}",
@@ -199,6 +281,23 @@ def build_pipeline_card(result: dict[str, Any]) -> dict[str, Any]:
         lines.append(f"**文件**：{report_name}")
     if error:
         lines.append(f"**原因**：{error[:400]}")
+    actions: list[dict[str, Any]] = [
+        {
+            "tag": "button",
+            "text": {"tag": "plain_text", "content": dms_label},
+            "type": "primary",
+            "url": dms_url,
+        }
+    ]
+    if ok:
+        actions.append(
+            {
+                "tag": "button",
+                "text": {"tag": "plain_text", "content": "下载报表"},
+                "type": "default",
+                "url": download_url,
+            }
+        )
     elements: list[dict[str, Any]] = [
         {
             "tag": "div",
@@ -206,22 +305,12 @@ def build_pipeline_card(result: dict[str, Any]) -> dict[str, Any]:
                 "tag": "lark_md",
                 "content": "\n".join(lines),
             },
-        }
+        },
+        {
+            "tag": "action",
+            "actions": actions,
+        },
     ]
-    if ok:
-        elements.append(
-            {
-                "tag": "action",
-                "actions": [
-                    {
-                        "tag": "button",
-                        "text": {"tag": "plain_text", "content": "下载报表"},
-                        "type": "primary",
-                        "url": download_url,
-                    }
-                ],
-            }
-        )
 
     return {
         "msg_type": "interactive",
@@ -291,6 +380,9 @@ def notify_national_im(
     scene: str = "售后业务数据同步通知",
     rule_id: str = "",
     attach_report: bool = True,
+    action_url: str = "",
+    action_label: str = "",
+    event_type: str = "",
 ) -> dict[str, Any]:
     """向全国收件人及规则额外指定接收人私聊发送通知，成功时附带日报 Excel。"""
     from feishu_im import resolve_phone_to_open_id, send_card_message, send_file_message, send_text_message
@@ -298,8 +390,13 @@ def notify_national_im(
     people = _collect_im_people(include_national=include_national, extra_recipients=extra_recipients)
     if not people:
         return {"ok": True, "skipped": "no_recipients"}
-    use_card = card if card is not None else build_pipeline_card(result)["card"]
-    use_text = text or (f"{title}\n" if title else "")
+    eff_url, eff_label = _dms_action_link(event_type, action_url=action_url, action_label=action_label)
+    use_card = _ensure_card_has_button(
+        card if card is not None else build_pipeline_card(result)["card"],
+        eff_url,
+        eff_label,
+    )
+    use_text = _append_link_to_text(text or (f"{title}\n" if title else ""), eff_url, eff_label)
     report = str(result.get("report") or "")
     report_path = Path(report) if (attach_report and report) else None
     hc_on = bool(HeroClawClient is not None and is_heroclaw_enabled())
@@ -329,6 +426,9 @@ def notify_national_im(
                     scene=scene,
                     rule_id=rule_id,
                     title=title,
+                    action_url=eff_url,
+                    action_label=eff_label,
+                    event_type=event_type,
                 )
             else:
                 send_card_message(
@@ -340,6 +440,9 @@ def notify_national_im(
                     scene=scene,
                     rule_id=rule_id,
                     title=title,
+                    action_url=eff_url,
+                    action_label=eff_label,
+                    event_type=event_type,
                 )
             if open_id and report_path and report_path.is_file():
                 send_file_message(
@@ -381,12 +484,17 @@ def _dispatch_district_todos(
     scene: str = "售后业务数据同步待办",
     rule_id: str = "",
     biz_key: str = "",
+    action_url: str = "",
+    action_label: str = "",
+    event_type: str = "",
 ) -> dict[str, Any]:
     todo_info: dict[str, Any] = {"created": 0}
     if not people:
         return todo_info
     today_str = beijing_strftime("%Y-%m-%d")
     due_at = f"{today_str} {(due_time or '18:00').strip()}:00"
+    eff_url, eff_label = _dms_action_link(event_type, action_url=action_url, action_label=action_label)
+    desc_with_link = _append_link_to_text(description, eff_url, eff_label)
 
     if HeroClawClient is not None and is_heroclaw_enabled():
         hc = HeroClawClient("district")
@@ -401,11 +509,15 @@ def _dispatch_district_todos(
                     res = hc.dispatch_todo(
                         action="upsert",
                         summary=todo_summary,
-                        description=description,
+                        description=desc_with_link,
                         assignee_open_ids=[oid],
                         due_at=due_at,
                         origin_name="DMS 数据同步控制台",
-                        origin_url=PUBLIC_BASE,
+                        origin_url=eff_url,
+                        origin_title=eff_label,
+                        action_url=eff_url,
+                        action_label=eff_label,
+                        event_type=event_type,
                         dedup_key=dedup,
                         scene=scene,
                         rule_id=rule_id,
@@ -419,19 +531,25 @@ def _dispatch_district_todos(
                         sub_type="todo_upsert",
                         scene=scene,
                         rule_id=rule_id,
+                        event_type=event_type,
+                        action_url=eff_url,
+                        action_label=eff_label,
                         phone=ph,
                         recipient_name=name,
                         recipient_role=role,
                         biz_key=biz_key,
                         title=todo_summary,
-                        text=description,
+                        text=desc_with_link,
                         todo={
                             "action": "upsert",
                             "summary": todo_summary,
-                            "description": description,
+                            "description": desc_with_link,
                             "due_at": due_at,
                             "origin_name": "DMS 数据同步控制台",
-                            "origin_url": PUBLIC_BASE,
+                            "origin_url": eff_url,
+                            "origin_title": eff_label,
+                            "action_url": eff_url,
+                            "action_label": eff_label,
                             "system": "district",
                             "dedup_key": dedup,
                         },
@@ -463,10 +581,14 @@ def _dispatch_district_todos(
             tr = tc.create_todo(
                 summary=todo_summary,
                 assignee_open_ids=[oid],
-                description=description,
+                description=desc_with_link,
                 due_at=due_at,
                 origin_name="DMS 数据同步控制台",
-                origin_url=PUBLIC_BASE,
+                origin_url=eff_url,
+                origin_title=eff_label,
+                action_url=eff_url,
+                action_label=eff_label,
+                event_type=event_type,
                 system="district",
             )
             if getattr(tr, "ok", False):
@@ -483,7 +605,11 @@ def _dispatch_district_rule(
     default_todo_summary: str,
     biz_key: str = "",
     attach_report: bool = True,
+    event_type: str = "",
+    action_url: str = "",
+    action_label: str = "",
 ) -> dict[str, Any]:
+    eff_url, eff_label = _dms_action_link(event_type, action_url=action_url, action_label=action_label)
     payload = json.loads(json.dumps(default_payload, ensure_ascii=False))
     do_notify = True
     do_todo = False
@@ -524,8 +650,12 @@ def _dispatch_district_rule(
             if r_body and isinstance(payload.get("card"), dict) and payload["card"].get("elements"):
                 payload["card"]["elements"][0]["text"]["content"] = r_body
 
+    if isinstance(payload.get("card"), dict):
+        payload["card"] = _ensure_card_has_button(payload["card"], eff_url, eff_label)
+
+    plain_text = _append_link_to_text(f"{r_title}\n{r_body}".strip(), eff_url, eff_label)
     webhook_payload = (
-        {"msg_type": "text", "content": {"text": f"{r_title}\n{r_body}".strip()}}
+        {"msg_type": "text", "content": {"text": plain_text}}
         if msg_format == "text"
         else payload
     )
@@ -539,6 +669,9 @@ def _dispatch_district_rule(
             rule_id=rule_id,
             title=r_title,
             biz_key=biz_key,
+            action_url=eff_url,
+            action_label=eff_label,
+            event_type=event_type,
         )
         if resp.get("ok"):
             print(f"[feishu] webhook ok: {resp.get('response')}")
@@ -552,7 +685,7 @@ def _dispatch_district_rule(
             im = _call_notify_national_im(
                 result,
                 card=payload.get("card"),
-                text=f"{r_title}\n{r_body}".strip(),
+                text=plain_text,
                 title=r_title,
                 msg_format=msg_format,
                 extra_recipients=custom_recips,
@@ -560,6 +693,9 @@ def _dispatch_district_rule(
                 scene=scene,
                 rule_id=rule_id,
                 attach_report=attach_report,
+                action_url=eff_url,
+                action_label=eff_label,
+                event_type=event_type,
             )
         except Exception as exc:
             im = {"ok": False, "error": str(exc)}
@@ -576,6 +712,9 @@ def _dispatch_district_rule(
             scene=scene,
             rule_id=rule_id,
             biz_key=biz_key,
+            action_url=eff_url,
+            action_label=eff_label,
+            event_type=event_type,
         )
 
     ok_overall = bool(resp.get("ok", True)) and bool(im.get("ok", True))
@@ -598,6 +737,7 @@ def notify_pipeline_result(result: dict[str, Any], *, store=None) -> dict[str, A
         active_rules = list(found)
 
     default_payload = build_pipeline_card(result)
+    dms_url, dms_label = _dms_action_link(trig)
     ctx = {
         "周期": f"{result.get('year', '')} Q{result.get('quarter', '')}".strip(),
         "同步状态": "已完成" if ok_status else str(result.get("status") or "异常"),
@@ -617,6 +757,9 @@ def notify_pipeline_result(result: dict[str, Any], *, store=None) -> dict[str, A
             default_todo_summary=f"处理售后业务数据同步异常（{ctx['周期']}）",
             biz_key=biz_key,
             attach_report=ok_status,
+            event_type=trig,
+            action_url=dms_url,
+            action_label=dms_label,
         )
         for rule in active_rules
     ]
@@ -659,6 +802,7 @@ def notify_dms_session_alert(
         period = ""
 
     status_label = f"登录会话异常（{stage}）" if stage else "登录会话异常"
+    dms_url, dms_label = _dms_action_link("sync_failed")
     ctx = {
         "周期": period or beijing_strftime("%Y-%m-%d"),
         "同步状态": status_label,
@@ -670,15 +814,19 @@ def notify_dms_session_alert(
     }
     default_payload = {
         "msg_type": "interactive",
-        "card": {
-            "header": {
-                "template": "red",
-                "title": {"tag": "plain_text", "content": "DMS 登录会话异常告警"},
+        "card": _ensure_card_has_button(
+            {
+                "header": {
+                    "template": "red",
+                    "title": {"tag": "plain_text", "content": "DMS 登录会话异常告警"},
+                },
+                "elements": [
+                    {"tag": "div", "text": {"tag": "lark_md", "content": ctx["异常原因"]}},
+                ],
             },
-            "elements": [
-                {"tag": "div", "text": {"tag": "lark_md", "content": ctx["异常原因"]}},
-            ],
-        },
+            dms_url,
+            dms_label,
+        ),
     }
     synthetic_result = {
         "status": "session_expired",
@@ -698,6 +846,9 @@ def notify_dms_session_alert(
             default_todo_summary=f"处理 DMS 登录会话掉线告警（{ctx['周期']}）",
             biz_key=biz_key,
             attach_report=False,
+            event_type="sync_failed",
+            action_url=dms_url,
+            action_label=dms_label,
         )
         for rule in active_rules
     ]
