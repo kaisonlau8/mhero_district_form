@@ -125,6 +125,53 @@
       table.xl th:nth-child(2), table.xl td:nth-child(2) { position: static; }
       table.xl thead th { position: static; }
     }
+    /* ---- ④ 车辆/车主专属档案直链 ---- */
+    .entity-link {
+      color: var(--ant-primary, #1447e6);
+      text-decoration: none;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+      transition: color .15s ease;
+    }
+    .entity-link:hover {
+      color: var(--ant-primary-hover, #1d4ed8);
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+    .entity-link:focus-visible {
+      outline: 2px solid var(--ant-primary, #1447e6);
+      outline-offset: 2px;
+      border-radius: 3px;
+    }
+    .entity-cell {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+    }
+    .entity-owner-chip {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 12px;
+      line-height: 1.45;
+      color: var(--ant-primary, #1447e6);
+      background: var(--ant-primary-bg, #eff6ff);
+      border: 1px solid rgba(20, 71, 230, .16);
+      text-decoration: none;
+      white-space: nowrap;
+      transition: background-color .15s ease, border-color .15s ease, color .15s ease;
+    }
+    .entity-owner-chip:hover {
+      background: rgba(20, 71, 230, .12);
+      border-color: rgba(20, 71, 230, .35);
+      text-decoration: none;
+    }
+    .entity-owner-chip:focus-visible {
+      outline: 2px solid var(--ant-primary, #1447e6);
+      outline-offset: 2px;
+    }
   </style>
   {% block head %}{% endblock %}
 </head>

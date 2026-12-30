@@ -26,6 +26,7 @@ from .datasets import BY_KEY, DATASETS, Dataset
 from .db import connect, get_meta, migrate
 from .export import multi_rows_to_xlsx, rows_to_xlsx, sheets_to_xlsx
 from . import daily_report as daily_mod
+from . import entity_links as entity_links_mod
 from . import exclusions as excl_mod
 from . import exemptions as ex_mod
 from . import spare as spare_mod
@@ -312,6 +313,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             "person_name": _person_name,
             "is_phone": recip_mod.is_mobile_phone,
             "sanitize_detail": _sanitize_detail,
+            **entity_links_mod.build_template_helpers(request, enabled=bool(user and user.full_detail)),
             **extra,
         }
 
@@ -594,8 +596,13 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             r["vin_show"] = r["vin"] if authorized else mask_vin(r["vin"])
             r["ind_cn"] = "整车（所有指标）" if r["indicator"] == ex_mod.EXCLUDE_ALL else ex_mod.INDICATORS[r["indicator"]].title
             apps.append(r)
+        entity_ctx = entity_links_mod.build_template_helpers(
+            request,
+            vins=[a.get("vin_show") for a in apps],
+            enabled=authorized,
+        )
         return _TPL.TemplateResponse(request, "store_detail.html", {
-            **ctx, "st": st, "inds": inds, "apps": apps, "status_cn": ex_mod.STATUS_CN, "kind_cn": ex_mod.KIND_CN,
+            **ctx, **entity_ctx, "st": st, "inds": inds, "apps": apps, "status_cn": ex_mod.STATUS_CN, "kind_cn": ex_mod.KIND_CN,
             "spare_url": "/tables/spare-parts?" + urlencode({"date": ctx["date"], "q": st["name"]})})
 
     @app.get("/data/{key}", response_class=HTMLResponse)
@@ -659,8 +666,19 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             d = {**params, "sort": sort, "dir": dir, **over}
             return urlencode({k: v for k, v in d.items() if v not in ("", None)})
 
+        vin_cols = [c for c, l in cols if entity_links_mod.is_vin_col(c, l)]
+        oid_cols = [c for c, l in cols if entity_links_mod.is_owner_id_col(c, l)]
+        page_vins = [r.get(vc) for r in rows for vc in vin_cols if r.get(vc)]
+        page_oids = [r.get(oc) for r in rows for oc in oid_cols if r.get(oc)]
+        entity_ctx = entity_links_mod.build_template_helpers(
+            request,
+            vins=page_vins,
+            owner_ids=page_oids,
+            enabled=authorized,
+        )
         resp = _TPL.TemplateResponse(request, "data.html", {
-            **ctx, "ds": ds, "cols": cols, "rows": rows, "total": total, "page": page, "pages": pages, "size": size,
+            **ctx, **entity_ctx, "ds": ds, "cols": cols, "rows": rows, "total": total, "page": page, "pages": pages, "size": size,
+            "has_owner_col": entity_links_mod.cols_have_owner_link_col(cols),
             "q": q, "region": region, "store": store, "origin": origin, "sort": sort, "dir": dir, "qs": qs,
             "my_rows": ex_mod.list_exemptions(conn, requester=user.username, indicator=ind.key, region=region, store=store, limit=100) if (ind and user.can_request) else [],
             "status_cn": ex_mod.STATUS_CN, "kind_cn": ex_mod.KIND_CN,
@@ -1167,8 +1185,14 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 full[r["row_no"]] = mask_row(ds_, dict(r), user.full_detail)
         for c in cands:
             c["full"] = full.get(c["row_no"], {})
+        ex_vins = [c["full"].get("vin") for c in cands] + [r.get("vin") for r in mine]
+        entity_ctx = entity_links_mod.build_template_helpers(
+            request,
+            vins=ex_vins,
+            enabled=bool(user.full_detail),
+        )
         return _TPL.TemplateResponse(request, "exemption_new.html", {
-            **ctx, "region": region, "regions": regions(conn), "stores_list": stores_of(conn, region), "my_rows": mine, "req_kind": "exempt", "status_cn": ex_mod.STATUS_CN, "indicator": indicator, "kind": "exempt", "kind_cn": ex_mod.KIND_CN, "inds": ex_mod.INDICATORS, "ind": ex_mod.INDICATORS[indicator], "cands": cands, "q": q,
+            **ctx, **entity_ctx, "has_owner_col": entity_links_mod.cols_have_owner_link_col(cols), "region": region, "regions": regions(conn), "stores_list": stores_of(conn, region), "my_rows": mine, "req_kind": "exempt", "status_cn": ex_mod.STATUS_CN, "indicator": indicator, "kind": "exempt", "kind_cn": ex_mod.KIND_CN, "inds": ex_mod.INDICATORS, "ind": ex_mod.INDICATORS[indicator], "cands": cands, "q": q,
             "store": store, "categories": ex_mod.CATEGORIES, "msg": msg, "err": err, "scoped": scope is not None,
             "scope_n": scope.get("store_count", len(scope["names"])) if scope is not None else None, "ex_note": ex_mod.EXEMPTION_NOTE, "EXPLAIN": ex_mod.EXPLAIN, "cols": cols,
             "back_url": "/exemptions/new?" + urlencode({k: v for k, v in dict(indicator=indicator, date=ctx["date"], region=region, store=store, q=q).items() if v}),
@@ -1183,8 +1207,14 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         for c in cands:
             c["vin_show"] = mask_row(BY_KEY["task"], {"vin": c["vin"]}, user.full_detail)["vin"]
         mine = ex_mod.list_exemptions(conn, requester=user.username, region=region, kind="exclude", limit=200)
+        excl_vins = [c.get("vin_show") for c in cands] + [r.get("vin") for r in mine]
+        entity_ctx = entity_links_mod.build_template_helpers(
+            request,
+            vins=excl_vins,
+            enabled=bool(user.full_detail),
+        )
         return _TPL.TemplateResponse(request, "exclusion_new.html", {
-            **ctx, "region": region, "regions": regions(conn), "stores_list": stores_of(conn, region), "my_rows": mine, "req_kind": "exclude",
+            **ctx, **entity_ctx, "region": region, "regions": regions(conn), "stores_list": stores_of(conn, region), "my_rows": mine, "req_kind": "exclude",
             "status_cn": ex_mod.STATUS_CN, "kind_cn": ex_mod.KIND_CN, "inds": ex_mod.INDICATORS, "cands": cands, "q": q, "store": store,
             "msg": msg, "err": err, "scoped": scope is not None, "scope_n": scope.get("store_count", len(scope["names"])) if scope is not None else None,
             "EXPLAIN_EXCLUDE": ex_mod.EXPLAIN_EXCLUDE,
@@ -1284,9 +1314,14 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                        conn=Depends(get_conn), user=Depends(requester_required)):
         rows = ex_mod.list_exemptions(conn, requester=user.username, status=status, indicator=indicator, kind=kind, q=q,
                                       region=region, store=store, date_from=date_from, date_to=date_to)
+        entity_ctx = entity_links_mod.build_template_helpers(
+            request,
+            vins=[r.get("vin") for r in rows],
+            enabled=bool(user.full_detail),
+        )
         return page(request, "exemption_mine.html", conn, user, rows=rows, msg=msg, err=err, status_cn=ex_mod.STATUS_CN, inds=ex_mod.INDICATORS,
                     kind_cn=ex_mod.KIND_CN, status=status, indicator=indicator, kind=kind, q=q, date_from=date_from, date_to=date_to,
-                    region=region, store=store, regions=regions(conn), stores_list=stores_of(conn, region))
+                    region=region, store=store, regions=regions(conn), stores_list=stores_of(conn, region), **entity_ctx)
 
     @app.post("/exemptions/{ex_id}/withdraw")
     def exemption_withdraw(ex_id: int, csrf: str = Form(""), conn=Depends(get_conn), user=Depends(requester_required)):
@@ -1321,10 +1356,16 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         if status != "pending":
             filter_q["status"] = status
         back_url = "/admin/exemptions" + (("?" + urlencode(filter_q)) if filter_q else "")
+        entity_ctx = entity_links_mod.build_template_helpers(
+            request,
+            vins=[r.get("vin") for r in rows],
+            enabled=bool(user.full_detail),
+        )
         return page(request, "admin_exemptions.html", conn, user, rows=rows, msg=msg, err=err, status=status, indicator=indicator, kind=kind, kind_cn=ex_mod.KIND_CN,
                     q=q, requester=requester, store=store, region=region, date_from=date_from, date_to=date_to, regions=regions(conn), stores_list=stores_of(conn, region),
                     counts=counts, superseded=superseded, back_url=back_url, status_cn=ex_mod.STATUS_CN, inds=ex_mod.INDICATORS,
-                    export_qs=urlencode({k: v for k, v in dict(status=status, indicator=indicator, kind=kind, q=q, requester=requester, store=store, region=region, date_from=date_from, date_to=date_to).items() if v}))
+                    export_qs=urlencode({k: v for k, v in dict(status=status, indicator=indicator, kind=kind, q=q, requester=requester, store=store, region=region, date_from=date_from, date_to=date_to).items() if v}),
+                    **entity_ctx)
 
     @app.get("/admin/exemptions.xlsx")
     def admin_exemptions_xlsx(status: str = "", indicator: str = "", kind: str = "", q: str = "", requester: str = "", store: str = "",
@@ -1368,8 +1409,14 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         r = conn.execute("SELECT * FROM exemptions WHERE id=?", (ex_id,)).fetchone()
         if not r:
             raise HTTPException(404)
-        return page(request, "admin_exemption_detail.html", conn, user, r=dict(r), log=ex_mod.history(conn, ex_id),
-                    status_cn=ex_mod.STATUS_CN, kind_cn=ex_mod.KIND_CN, inds=ex_mod.INDICATORS)
+        r_dict = dict(r)
+        entity_ctx = entity_links_mod.build_template_helpers(
+            request,
+            vins=[r_dict.get("vin")],
+            enabled=bool(user.full_detail),
+        )
+        return page(request, "admin_exemption_detail.html", conn, user, r=r_dict, log=ex_mod.history(conn, ex_id),
+                    status_cn=ex_mod.STATUS_CN, kind_cn=ex_mod.KIND_CN, inds=ex_mod.INDICATORS, **entity_ctx)
 
     # ---- 管理员：给督导分配门店
     @app.get("/admin/users/{uid}/stores", response_class=HTMLResponse)

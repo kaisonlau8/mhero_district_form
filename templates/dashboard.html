@@ -76,13 +76,17 @@
             {% if item.record_count is not none %}{{ item.record_count }} 条{% elif item.size_bytes %}{{ (item.size_bytes / 1024)|round(1) }} KB{% else %}—{% endif %}
           </td>
           <td>
+            {% set _has_act = item.syncable or item.has_xlsx or (item.archive_links and item.archive_links|length > 0) %}
             {% if item.syncable %}
             <a class="link" href="javascript:void(0)" onclick="triggerHubSync('{{ item.id }}')">立即同步</a>
-            {% if item.has_xlsx %}　{% endif %}
             {% endif %}
             {% if item.has_xlsx %}
-            <a class="link" href="/api/v1/datasets/{{ item.id }}/xlsx" download>下载表格</a>
-            {% elif not item.syncable %}
+            {% if item.syncable %}　{% endif %}<a class="link" href="/api/v1/datasets/{{ item.id }}/xlsx" download>下载表格</a>
+            {% endif %}
+            {% for al in item.archive_links or [] %}
+            {% if item.syncable or item.has_xlsx or not loop.first %}　{% endif %}<a class="link" href="{{ al.url }}" target="_blank" rel="noopener" data-ds-link="off">{{ al.label }}</a>
+            {% endfor %}
+            {% if not _has_act %}
             <span class="muted">—</span>
             {% endif %}
           </td>
@@ -320,6 +324,13 @@ function renderCatalog(items) {
     }
     if (item.has_xlsx) {
       actions.push(`<a class="link" href="/api/v1/datasets/${encodeURIComponent(item.id)}/xlsx" download>下载表格</a>`);
+    }
+    if (Array.isArray(item.archive_links)) {
+      item.archive_links.forEach((al) => {
+        if (al && al.url && al.label) {
+          actions.push(`<a class="link" href="${escapeHtml(al.url)}" target="_blank" rel="noopener" data-ds-link="off">${escapeHtml(al.label)}</a>`);
+        }
+      });
     }
     const actionHtml = actions.length ? actions.join('　') : '<span class="muted">—</span>';
     return `<tr>

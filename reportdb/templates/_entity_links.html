@@ -1,0 +1,34 @@
+{% macro vin_cell(vin_val, show_owner=true) -%}
+  {%- set _v = (vin_val if vin_val is not none else '')|string|trim -%}
+  {%- set _vu = vehicle_url(_v) if _v else '' -%}
+  {%- set _ei = entity_for_vin(_v) if (show_owner and _v) else none -%}
+  {%- set _ou = (_ei.owner_url if _ei else '') -%}
+  {%- set _ol = ((_ei.primary_person_name or _ei.primary_person_id or '车主') if _ei else '') -%}
+  {%- if _vu and _ou -%}
+    <span class="entity-cell"><a class="entity-link" href="{{ _vu }}" target="_blank" rel="noopener" data-ds-link="off">{{ _v }}</a><a class="entity-owner-chip" href="{{ _ou }}" target="_blank" rel="noopener" data-ds-link="off" title="查看车主档案">{{ _ol }}</a></span>
+  {%- elif _vu -%}
+    <a class="entity-link" href="{{ _vu }}" target="_blank" rel="noopener" data-ds-link="off">{{ _v }}</a>
+  {%- else -%}
+    {{ _v }}
+  {%- endif -%}
+{%- endmacro %}
+
+{% macro dataset_cell(col_key, col_label, val, row_vin, has_owner_col=false) -%}
+  {%- set _s = ('' if val is none else val|string) -%}
+  {%- set _t = _s|trim -%}
+  {%- if not _t -%}
+  {%- elif is_vin_col(col_key, col_label) -%}
+    {{ vin_cell(_t, show_owner=(not has_owner_col)) }}
+  {%- elif is_owner_id_col(col_key, col_label) -%}
+    {%- set _ou = owner_url(_t) -%}
+    {%- if _ou -%}<a class="entity-link" href="{{ _ou }}" target="_blank" rel="noopener" data-ds-link="off">{{ _t }}</a>{%- else -%}{{ _s }}{%- endif -%}
+  {%- elif is_owner_name_col(col_key, col_label) -%}
+    {%- set _ou = owner_url_for_row(row_vin, 'owner', _t) -%}
+    {%- if _ou -%}<a class="entity-link" href="{{ _ou }}" target="_blank" rel="noopener" data-ds-link="off">{{ _t }}</a>{%- else -%}{{ _s }}{%- endif -%}
+  {%- elif is_user_name_col(col_key, col_label) -%}
+    {%- set _ou = owner_url_for_row(row_vin, 'user', _t) -%}
+    {%- if _ou -%}<a class="entity-link" href="{{ _ou }}" target="_blank" rel="noopener" data-ds-link="off">{{ _t }}</a>{%- else -%}{{ _s }}{%- endif -%}
+  {%- else -%}
+    {{ _s }}
+  {%- endif -%}
+{%- endmacro %}

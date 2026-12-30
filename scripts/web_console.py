@@ -971,6 +971,44 @@ def _current_notify_summary() -> dict[str, Any]:
     return get_district_notify_summary(store=_district_notify_store)
 
 
+def _segments_base_for_request() -> str:
+    host = (request.headers.get("X-Forwarded-Host") or request.headers.get("Host") or "").strip()
+    try:
+        from mhero_auth.store_groups import segments_public_base
+
+        return str(segments_public_base(host)).rstrip("/")
+    except Exception:  # noqa: BLE001
+        raw_host = host.split(",")[0].strip().lower()
+        host_only = raw_host.split("]")[0].lstrip("[") if raw_host.startswith("[") else raw_host.split(":")[0]
+        grp = (os.getenv("MHERO_GROUPS_URL") or "").strip().rstrip("/")
+        if host_only in {"127.0.0.1", "localhost", "testserver", "::1"} and grp and grp.lower() not in {"0", "off", "false", "disabled", "none"}:
+            return grp
+        base = (os.getenv("MHERO_PUBLIC_BASE_URL") or "https://sso-after-sales.m-hero.com").strip().rstrip("/")
+        return f"{base}/segments"
+
+
+def _attach_catalog_archive_links(catalog: dict[str, Any]) -> dict[str, Any]:
+    seg_base = _segments_base_for_request()
+    vehicles_url = f"{seg_base}/vehicles"
+    owners_url = f"{seg_base}/owners"
+    link_map = {
+        "owner_vehicle_files": [{"label": "车辆档案底表", "url": vehicles_url}],
+        "owner_customer_info": [{"label": "车主档案底表", "url": owners_url}],
+        "owner_customer_vehicles": [
+            {"label": "车主档案底表", "url": owners_url},
+            {"label": "车辆档案底表", "url": vehicles_url},
+        ],
+    }
+    items = catalog.get("items")
+    if isinstance(items, list):
+        for item in items:
+            if isinstance(item, dict):
+                links = link_map.get(str(item.get("id") or ""))
+                if links:
+                    item["archive_links"] = [dict(x) for x in links]
+    return catalog
+
+
 @app.get("/")
 def index():
     settings = load_settings()
@@ -979,7 +1017,7 @@ def index():
     if ok and state.get("port"):
         _ensure_keepalive_process(allow_launch_browser=False)
     keepalive_info = _get_keepalive_info(state)
-    catalog = load_catalog(plugin_root=PLUGIN_ROOT, dashboard_only=True)
+    catalog = _attach_catalog_archive_links(load_catalog(plugin_root=PLUGIN_ROOT, dashboard_only=True))
     return render_template(
         "dashboard.html",
         browser=state or None,
@@ -1004,7 +1042,7 @@ def api_status():
     if ok and state.get("port"):
         _ensure_keepalive_process(allow_launch_browser=False)
     keepalive_info = _get_keepalive_info(state)
-    catalog = load_catalog(plugin_root=PLUGIN_ROOT, dashboard_only=True)
+    catalog = _attach_catalog_archive_links(load_catalog(plugin_root=PLUGIN_ROOT, dashboard_only=True))
     notify_summary = _current_notify_summary()
     settings = load_settings()
     settings["notify_feishu"] = bool(notify_summary["sync_completed_enabled"])
@@ -1279,7 +1317,7 @@ def api_pipeline_run():
 # ------------------------------------------------------------------ 数据中台开放接口（/api/v1/*）
 @app.get("/api/v1/catalog")
 def api_v1_catalog():
-    cat = load_catalog(plugin_root=PLUGIN_ROOT)
+    cat = _attach_catalog_archive_links(load_catalog(plugin_root=PLUGIN_ROOT))
     with _pipeline_lock:
         task = {
             "running": _pipeline_state["running"],
