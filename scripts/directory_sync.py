@@ -229,7 +229,22 @@ def _fetch_contacts_payload() -> dict[str, Any]:
 
 
 def _load_groups_snapshot() -> dict[str, Any]:
-    """可选读取「门店与用户分群（m-hero-groups）」快照，为门店目录补充统一分群与旧店别名。"""
+    """可选读取「门店与用户分群（m-hero-groups）」快照，为门店目录补充统一分群与旧店别名。
+
+    优先经由全平台共享 `mhero_auth.store_groups.load_snapshot()`（支持按文件 mtime/size 零延迟热重载与 HTTP 15s TTL 回退）；
+    离线或共享模块缺失时回退到本地环境变量读取。
+    """
+    try:
+        from mhero_auth import store_groups as _sg  # type: ignore
+
+        snap = _sg.load_snapshot()
+        if isinstance(snap, dict) and isinstance(snap.get("stores"), list):
+            return snap
+        return {}
+    except ImportError:
+        pass
+    except Exception:  # noqa: BLE001
+        pass
     export_file = os.getenv("MHERO_GROUPS_EXPORT_PATH", "").strip()
     if export_file:
         path = Path(export_file).expanduser()

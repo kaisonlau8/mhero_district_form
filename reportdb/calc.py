@@ -11,7 +11,7 @@ from collections import defaultdict
 from datetime import datetime
 from typing import Any
 
-from . import config
+from . import config, stores as stores_mod
 from .db import get_meta
 from .loaders import part_key
 from .tables import PCT0, PCT1, Block, Sheet
@@ -72,6 +72,54 @@ def _agg(conn: sqlite3.Connection, table: str, snap: str, key_col: str, flag_col
     return out
 
 
+def _agg_by_store(
+    conn: sqlite3.Connection,
+    table: str,
+    snap: str,
+    flag_col: str,
+    flag_val: str,
+    scoped: bool = True,
+) -> dict[str, list[int]]:
+    """按标准门店聚合（经由「门店关联」将旧店编码/旧店名/别名归并至标准门店名称）。"""
+    out: dict[str, list[int]] = {}
+    from .datasets import BY_TABLE as DS_BY_TABLE
+    from .exemptions import BY_TABLE, hit_expr
+
+    ds = DS_BY_TABLE[table]
+    sc = ds.store_code_col or "NULL"
+    sn = ds.store_name_col or "NULL"
+    resolver = stores_mod.build_store_resolver(conn) if scoped else None
+
+    if table in BY_TABLE:
+        from .exclusions import not_excluded
+
+        expr, ind_key = hit_expr(table, flag_col)
+        xsql, xargs = not_excluded(conn, table, snap) if scoped else ("1", [])
+        sql = (
+            f"SELECT {sc} AS c, {sn} AS n, COUNT(*) AS cnt, SUM(CASE WHEN {expr} THEN 1 ELSE 0 END) AS h "
+            f"FROM {table} WHERE snapshot_date=? AND ({sc} IS NOT NULL OR {sn} IS NOT NULL)"
+            f"{' AND in_scope=1' if scoped else ''} AND {xsql} GROUP BY {sc}, {sn}"
+        )
+        params = (flag_val, ind_key, snap, snap, snap, *xargs)
+    else:
+        sql = (
+            f"SELECT {sc} AS c, {sn} AS n, COUNT(*) AS cnt, SUM(CASE WHEN {flag_col}=? THEN 1 ELSE 0 END) AS h "
+            f"FROM {table} WHERE snapshot_date=? AND ({sc} IS NOT NULL OR {sn} IS NOT NULL)"
+            f"{' AND in_scope=1' if scoped else ''} GROUP BY {sc}, {sn}"
+        )
+        params = (flag_val, snap)
+
+    for r in conn.execute(sql, params):
+        st = resolver(r["c"], r["n"], allow_name_fallback=True) if resolver is not None else None
+        key_name = (st["name"] if st is not None else (r["n"] or "")).strip()
+        if not key_name:
+            continue
+        cur = out.setdefault(key_name.casefold(), [0, 0])
+        cur[0] += r["cnt"]
+        cur[1] += r["h"] or 0
+    return out
+
+
 def _get(d: dict[str, list[int]], key: str) -> tuple[int, int]:
     v = d.get(key.casefold())
     return (v[0], v[1]) if v else (0, 0)
@@ -111,9 +159,8 @@ def spare_matrix(conn: sqlite3.Connection, snap: str, parts: list[dict[str, Any]
     else:
         parts = [dict(p, sort_order=i) for i, p in enumerate(parts, 1)]
     stores = [dict(r) for r in conn.execute("SELECT * FROM stores WHERE active=1 ORDER BY seq, code")]
-    by_code = {_fold(s["code"]): s["code"] for s in stores if _fold(s["code"])}
+    resolver = stores_mod.build_store_resolver(conn)
     code_sums: dict[tuple[str, str], float] = defaultdict(float)
-    name_sums: dict[tuple[str, str], float] = defaultdict(float)
     for r in conn.execute(
         "SELECT store_code, store_name, part_key, SUM(CASE WHEN typeof(available_qty) IN ('integer','real') "
         "THEN available_qty ELSE 0 END) AS q FROM stock_items WHERE snapshot_date=? AND part_key IS NOT NULL "
@@ -121,21 +168,22 @@ def spare_matrix(conn: sqlite3.Connection, snap: str, parts: list[dict[str, Any]
         qty = r["q"] or 0
         code = _fold(r["store_code"])
         if code:
-            canon = by_code.get(code)
-            if canon:
-                code_sums[(canon, r["part_key"])] += qty
+            st = resolver(r["store_code"], None, allow_name_fallback=False)
+            if st is not None:
+                code_sums[(st["code"], r["part_key"])] += qty
             continue
         name = _fold(r["store_name"])
         if name:
-            name_sums[(name, r["part_key"])] += qty
+            st = resolver(None, r["store_name"], allow_name_fallback=True)
+            if st is not None:
+                code_sums[(st["code"], r["part_key"])] += qty
     pkeys = [part_key(p["code"]) for p in parts]
     counted_idx = [i for i, p in enumerate(parts) if p["counted"]]
     rows = []
     for seq, s in enumerate(stores, 1):
-        name_key = _fold(s["name"])
         vals = []
         for pk in pkeys:
-            v = code_sums.get((s["code"], pk), 0) + name_sums.get((name_key, pk), 0)
+            v = code_sums.get((s["code"], pk), 0)
             vals.append(int(v) if float(v) == int(v) else v)
         pos = sum(1 for i in counted_idx if vals[i] > 0)
         rate = pos / len(counted_idx) if counted_idx else None
@@ -216,6 +264,8 @@ def _band(sheet_slug: str, level: str, labels: list[str], d: dict[str, dict], sp
 
 def compute(conn: sqlite3.Connection, snapshot_date: str, region_mode: str | None = None) -> dict[str, Sheet]:
     mode = region_mode or config.region_mode()
+    if mode == "store":
+        stores_mod.ensure_snapshot_mapped(conn, snapshot_date, recompute_results=False)
     rcol = "region" if mode == "store" else "src_region"
     thr = float(get_meta(conn, "spare_threshold", "0.8") or 0.8)
     regions = [r["name"] for r in conn.execute("SELECT name FROM regions ORDER BY sort_order")]
@@ -228,6 +278,9 @@ def compute(conn: sqlite3.Connection, snapshot_date: str, region_mode: str | Non
     def pair(table, key_col, flag_col, flag):
         return _agg(conn, table, snapshot_date, key_col, flag_col, flag, scoped)
 
+    def pair_store(table, flag_col, flag):
+        return _agg_by_store(conn, table, snapshot_date, flag_col, flag, scoped)
+
     out: dict[str, Sheet] = {}
     # 区域层（总表）
     dreg = {
@@ -238,13 +291,13 @@ def compute(conn: sqlite3.Connection, snapshot_date: str, region_mode: str | Non
         "task": pair("task_items", rcol, "task_status", "待处理"),
     }
     summary = Sheet("summary", "总表", _band("summary", "region", regions, dreg, spare, PCT0, 1, False, thr))
-    # 门店层（直营店指标）
+    # 门店层（直营店指标）：按标准门店聚合，历史旧店/别名自动并入对应标准门店
     dst = {
-        "first": pair("first_service", "store_name", "done", "是"),
-        "second": pair("second_service", "store_name", "done", "是"),
-        "new": pair("new_policy", "store_name", "done", "是"),
-        "renewal": pair("renewal", "store_name", "done", "是"),
-        "task": pair("task_items", "store_name", "task_status", "待处理"),
+        "first": pair_store("first_service", "done", "是"),
+        "second": pair_store("second_service", "done", "是"),
+        "new": pair_store("new_policy", "done", "是"),
+        "renewal": pair_store("renewal", "done", "是"),
+        "task": pair_store("task_items", "task_status", "待处理"),
     }
     direct = Sheet("direct-stores", "直营店指标", _band("direct-stores", "store", directs, dst, spare, PCT1, 1, True, thr))
     # 排序页：块内按排名列（第5列）升序稳定排序；合计行引用未排序页（仅前 4 列）
@@ -304,4 +357,6 @@ def compute_and_store(conn: sqlite3.Connection, snapshot_date: str, region_mode:
                 "INSERT OR REPLACE INTO report_results(snapshot_date,table_key,region_mode,computed_at,payload)"
                 " VALUES (?,?,?,?,?)", (snapshot_date, slug, mode, now, json.dumps(sh.to_dict(), ensure_ascii=False)))
         conn.execute("UPDATE snapshots SET calc_ms=?, region_mode=? WHERE snapshot_date=?", (ms, mode, snapshot_date))
+    if mode == "store":
+        stores_mod.mark_snapshot_store_groups_sig(conn, snapshot_date, calculated=True)
     return ms

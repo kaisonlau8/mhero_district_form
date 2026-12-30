@@ -18,6 +18,7 @@ from datetime import datetime
 from typing import Any, Iterable
 
 from .datasets import BY_KEY
+from . import stores as stores_mod
 
 ACTIVE_STATUSES = ("pending", "approved")
 STATUS_CN = {"pending": "待审批", "approved": "已批准", "rejected": "已驳回", "revoked": "已撤销", "withdrawn": "已撤回"}
@@ -156,17 +157,38 @@ def supervisor_stores(conn, username: str, supervisor_name: str) -> list:
     return conn.execute(SUPERVISOR_STORES_SQL, (phone, phone, sup, sup)).fetchall()
 
 
-def scope_for(conn, user) -> dict[str, set[str]] | None:
+def scope_for(conn, user) -> dict[str, Any] | None:
     """None=不受限（管理员 / 只读管理员 / 用户——后两者本来就不能申请）；督导=多维表格「督导」字段匹配到的启用门店。
+    结合「门店关联」把映射到所负责标准门店的历史旧店编码/旧店名/别名一并纳入可申请范围。
     查看不受此限制（督导看全国全部明细），只决定能对哪些行提交申请。"""
     if user.role != "supervisor":
         return None
-    codes: set[str] = set()
-    names: set[str] = set()
-    for r in supervisor_stores(conn, user.username, getattr(user, "supervisor_name", "") or ""):
-        codes.add(r["code"].casefold())
-        names.add(r["name"].casefold())
-    return {"codes": codes, "names": names}
+    sup_rows = supervisor_stores(conn, user.username, getattr(user, "supervisor_name", "") or "")
+    base_codes = {r["code"].casefold() for r in sup_rows if r["code"]}
+    base_names = {r["name"].casefold() for r in sup_rows if r["name"]}
+    exp_codes, exp_names = stores_mod.expand_store_match_keys(conn, store_codes=base_codes)
+    return {
+        "codes": base_codes | exp_codes,
+        "names": base_names | exp_names,
+        "store_count": len(sup_rows),
+    }
+
+
+def _store_filter_where(conn, ds, store: str) -> tuple[str, list]:
+    """按标准门店或旧店名筛选明细行（支持通过「门店关联」自动匹配该标准门店的全部历史旧店编码与别名）。"""
+    codes, names = stores_mod.expand_store_match_keys(conn, store=store)
+    parts: list[str] = []
+    args: list[Any] = []
+    if ds.store_name_col:
+        parts.append(f"{ds.store_name_col}=?")
+        args.append(store)
+        if names:
+            parts.append(f"lower(trim(COALESCE({ds.store_name_col},''))) IN ({','.join('?' * len(names))})")
+            args.extend(sorted(names))
+    if ds.store_code_col and codes:
+        parts.append(f"lower(trim(COALESCE({ds.store_code_col},''))) IN ({','.join('?' * len(codes))})")
+        args.extend(sorted(codes))
+    return ("(" + " OR ".join(parts) + ")", args) if parts else ("1=1", [])
 
 
 def scope_where(ds, scope: dict[str, set[str]] | None) -> tuple[str, list]:
@@ -189,6 +211,7 @@ def candidates(conn, ind_key: str, snap: str, scope, *, q: str = "", store: str 
     kind 参数仅为兼容旧调用，不再有作用。"""
     from .exclusions import not_excluded
 
+    stores_mod.ensure_snapshot_mapped(conn, snap, recompute_results=False)
     ind = INDICATORS[ind_key]
     ds = BY_KEY[ind.ds_key]
     xs, xa = not_excluded(conn, ind.table, snap)
@@ -203,8 +226,9 @@ def candidates(conn, ind_key: str, snap: str, scope, *, q: str = "", store: str 
         where.append("upper(vin) LIKE ?")
         args.append("%" + vin_key(q).replace("%", "").replace("_", "") + "%")
     if store:
-        where.append(f"{ds.store_name_col}=?")
-        args.append(store)
+        sfw, sfa = _store_filter_where(conn, ds, store)
+        where.append(sfw)
+        args += sfa
     if region:
         where.append("region=?")
         args.append(region)
@@ -281,6 +305,8 @@ def request_exemptions(conn, user, ind_key: str, snap: str, *, row_nos: Iterable
         raise ExemptionError("一次最多 500 辆")
     from .exclusions import not_excluded
 
+    stores_mod.ensure_snapshot_mapped(conn, snap, recompute_results=False)
+    resolver = stores_mod.build_store_resolver(conn)
     xs, xa = not_excluded(conn, ind.table, snap)
     created, skipped = [], []
     with conn:
@@ -301,11 +327,17 @@ def request_exemptions(conn, user, ind_key: str, snap: str, *, row_nos: Iterable
                 skipped.append((v, "已有待审批/已生效的修正结果申请"))
                 continue
             r0 = todo[0]
+            raw_sc = r0[ds.store_code_col] if ds.store_code_col else None
+            raw_sn = r0[ds.store_name_col]
+            st_canon = resolver(raw_sc, raw_sn, allow_name_fallback=True)
+            eff_sc = st_canon["code"] if st_canon is not None else raw_sc
+            eff_sn = st_canon["name"] if st_canon is not None else raw_sn
+            eff_rg = r0["region"] or (st_canon.get("_sg_region") or st_canon.get("region") if st_canon is not None else None)
             cur = conn.execute(
                 "INSERT INTO exemptions(vin,vin_key,indicator,store_code,store_name,region,reason_category,reason,evidence,"
                 "requested_by,requested_at,request_snapshot,status,kind) VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 'pending', 'exempt')",
-                (r0["vin"], v, ind_key, r0[ds.store_code_col] if ds.store_code_col else None, r0[ds.store_name_col],
-                 r0["region"], category, reason, (evidence or "").strip()[:1000], user.username, _now(), snap))
+                (r0["vin"], v, ind_key, eff_sc, eff_sn,
+                 eff_rg, category, reason, (evidence or "").strip()[:1000], user.username, _now(), snap))
             _log(conn, cur.lastrowid, user.username, "request", None, "pending", f"[修正结果] {category}：{reason}")
             created.append(cur.lastrowid)
     return {"created": created, "skipped": skipped, "problems": problems}
@@ -316,6 +348,8 @@ def vehicle_candidates(conn, snap: str, scope, *, q: str = "", store: str = "", 
     列：VIN、门店编码/名称、区域、涉及的指标、已有剔除申请状态。"""
     from .exclusions import not_excluded
 
+    stores_mod.ensure_snapshot_mapped(conn, snap, recompute_results=False)
+    resolver = stores_mod.build_store_resolver(conn)
     found: dict[str, dict] = {}
     for ind in INDICATORS.values():
         ds = BY_KEY[ind.ds_key]
@@ -330,8 +364,9 @@ def vehicle_candidates(conn, snap: str, scope, *, q: str = "", store: str = "", 
             where.append("upper(vin) LIKE ?")
             args.append("%" + vin_key(q).replace("%", "").replace("_", "") + "%")
         if store:
-            where.append(f"{ds.store_name_col}=?")
-            args.append(store)
+            sfw, sfa = _store_filter_where(conn, ds, store)
+            where.append(sfw)
+            args += sfa
         if region:
             where.append("region=?")
             args.append(region)
@@ -339,8 +374,12 @@ def vehicle_candidates(conn, snap: str, scope, *, q: str = "", store: str = "", 
                 ds.store_name_col + " AS store_name", "region"]
         for r in conn.execute(f"SELECT DISTINCT {','.join(cols)} FROM {ds.table} WHERE {' AND '.join(where)}", args):
             k = vin_key(r["vin"])
-            e = found.setdefault(k, {"vin": r["vin"], "vin_key": k, "store_code": r["store_code"], "store_name": r["store_name"],
-                                     "region": r["region"], "inds": []})
+            st_canon = resolver(r["store_code"], r["store_name"], allow_name_fallback=True)
+            eff_sc = st_canon["code"] if st_canon is not None else r["store_code"]
+            eff_sn = st_canon["name"] if st_canon is not None else r["store_name"]
+            eff_rg = r["region"] or (st_canon.get("_sg_region") or st_canon.get("region") if st_canon is not None else None)
+            e = found.setdefault(k, {"vin": r["vin"], "vin_key": k, "store_code": eff_sc, "store_name": eff_sn,
+                                     "region": eff_rg, "inds": []})
             if ind.title not in e["inds"]:
                 e["inds"].append(ind.title)
     out = sorted(found.values(), key=lambda e: ((e["store_name"] or ""), e["vin_key"]))[:limit]
@@ -553,10 +592,22 @@ def list_exemptions(conn, *, status: str = "", indicator: str = "", q: str = "",
     if date_to:
         where.append("substr(requested_at,1,10)<=?")
         args.append(date_to)
-    for col, v in (("status", status), ("indicator", indicator), ("requested_by", requester), ("store_name", store), ("kind", kind)):
+    for col, v in (("status", status), ("indicator", indicator), ("requested_by", requester), ("kind", kind)):
         if v:
             where.append(f"{col}=?")
             args.append(v)
+    if store:
+        ex_codes, ex_names = stores_mod.expand_store_match_keys(conn, store=store)
+        sparts = ["store_name=?"]
+        sargs: list[Any] = [store]
+        if ex_names:
+            sparts.append(f"lower(trim(COALESCE(store_name,''))) IN ({','.join('?' * len(ex_names))})")
+            sargs.extend(sorted(ex_names))
+        if ex_codes:
+            sparts.append(f"lower(trim(COALESCE(store_code,''))) IN ({','.join('?' * len(ex_codes))})")
+            sargs.extend(sorted(ex_codes))
+        where.append("(" + " OR ".join(sparts) + ")")
+        args.extend(sargs)
     if q:
         where.append("(upper(vin) LIKE ? OR store_name LIKE ? OR reason LIKE ?)")
         args += ["%" + vin_key(q) + "%", f"%{q}%", f"%{q}%"]

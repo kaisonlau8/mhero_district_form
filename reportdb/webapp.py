@@ -83,39 +83,36 @@ from starlette.staticfiles import StaticFiles as _StaticFiles
 
 
 def stock_store_options(conn, date: str, region: str) -> list[str]:
-    """库存页门店下拉：导出行里的简称，以及编码能对上的门店表名称。"""
-    match = calc.stock_matches_store_sql("s", "t")
-    if region:
-        rows = conn.execute(
-            f"""SELECT DISTINCT s.store_name FROM stock_items s
-                WHERE s.snapshot_date=? AND s.store_name IS NOT NULL AND (
-                    (trim(COALESCE(s.store_code,''))='' AND lower(trim(s.store_name)) IN
-                        (SELECT lower(trim(name)) FROM stores WHERE active=1 AND region=?))
-                    OR (trim(COALESCE(s.store_code,''))<>'' AND EXISTS (
-                        SELECT 1 FROM stores t WHERE t.active=1 AND t.region=?
-                        AND lower(trim(t.code))=lower(trim(s.store_code))))
-                )
-                UNION
-                SELECT t.name FROM stores t
-                WHERE t.active=1 AND t.region=? AND EXISTS (
-                    SELECT 1 FROM stock_items s WHERE s.snapshot_date=? AND {match}
-                )
-                ORDER BY 1""",
-            (date, region, region, region, date),
-        )
-    else:
-        rows = conn.execute(
-            f"""SELECT DISTINCT s.store_name FROM stock_items s
-                WHERE s.snapshot_date=? AND s.store_name IS NOT NULL
-                UNION
-                SELECT t.name FROM stores t
-                WHERE t.active=1 AND EXISTS (
-                    SELECT 1 FROM stock_items s WHERE s.snapshot_date=? AND {match}
-                )
-                ORDER BY 1""",
-            (date, date),
-        )
-    return [r[0] for r in rows if r[0]]
+    """库存页门店下拉：导出行里的简称，以及经由门店表与「门店关联」匹配到的标准门店名称。"""
+    resolver = stores_mod.build_store_resolver(conn)
+    reg_norm = (stores_mod.norm_region(region) or region).casefold() if region else ""
+    opts: set[str] = set()
+    for r in conn.execute(
+        "SELECT DISTINCT store_code, store_name FROM stock_items WHERE snapshot_date=?",
+        (date,),
+    ):
+        raw_code = str(r["store_code"] or "").strip()
+        raw_name = str(r["store_name"] or "").strip()
+        if raw_code:
+            st = resolver(raw_code, None, allow_name_fallback=False)
+        else:
+            st = resolver(None, raw_name, allow_name_fallback=True)
+        if reg_norm:
+            if st is None:
+                continue
+            st_reg = (st.get("region") or "").casefold()
+            if st_reg != reg_norm:
+                continue
+            if raw_name:
+                opts.add(raw_name)
+            if st.get("name"):
+                opts.add(st["name"])
+        else:
+            if raw_name:
+                opts.add(raw_name)
+            if st is not None and st.get("name"):
+                opts.add(st["name"])
+    return sorted(opts)
 
 
 def create_app(db_path: str | Path | None = None) -> FastAPI:
@@ -130,6 +127,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         conn = connect(path)
         try:
             stores_mod.maybe_refresh_from_contacts_export(conn)
+            stores_mod.maybe_refresh_from_store_groups(conn)
             yield conn
         finally:
             conn.close()
@@ -255,8 +253,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         if date:
             if date not in snaps:
                 raise HTTPException(404, f"没有 {date} 的快照")
-            return date
-        return snaps[0]
+            picked = date
+        else:
+            picked = snaps[0]
+        stores_mod.ensure_snapshot_mapped(conn, picked, recompute_results=True)
+        return picked
 
     def load_sheet(conn, date: str, slug: str, mode: str | None) -> tuple[Sheet, str, str]:
         mode = mode or config.region_mode()
@@ -439,24 +440,44 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             where.append("region=?")
             args.append(region)
         elif region and ds.key == "stock":
-            where.append(
-                "EXISTS (SELECT 1 FROM stores t WHERE t.active=1 AND t.region=? AND "
-                + calc.stock_matches_store_sql(ds.table, "t") + ")"
-            )
-            args.append(region)
+            r_codes, r_names = stores_mod.expand_store_match_keys(conn, region=region)
+            sparts: list[str] = []
+            if r_codes:
+                sparts.append(f"(trim(COALESCE(store_code,''))<>'' AND lower(trim(store_code)) IN ({','.join('?' * len(r_codes))}))")
+                args.extend(sorted(r_codes))
+            if r_names:
+                sparts.append(f"(trim(COALESCE(store_code,''))='' AND lower(trim(COALESCE(store_name,''))) IN ({','.join('?' * len(r_names))}))")
+                args.extend(sorted(r_names))
+            where.append("(" + " OR ".join(sparts) + ")" if sparts else "0")
         elif region and ds.store_name_col:   # 没有 region 列、也没有门店编码的数据集：按门店简称
-            where.append(f"lower({ds.store_name_col}) IN (SELECT lower(name) FROM stores WHERE active=1 AND region=?)")
-            args.append(region)
+            _, r_names = stores_mod.expand_store_match_keys(conn, region=region)
+            if r_names:
+                where.append(f"lower(trim(COALESCE({ds.store_name_col},''))) IN ({','.join('?' * len(r_names))})")
+                args.extend(sorted(r_names))
+            else:
+                where.append("0")
         if store and ds.key == "stock":
-            where.append(
-                f"({ds.store_name_col}=? OR lower(trim(COALESCE(store_code,'')))=lower(trim(?)) "
-                "OR (trim(COALESCE(store_code,''))<>'' AND lower(trim(store_code)) IN "
-                "(SELECT lower(trim(code)) FROM stores WHERE active=1 AND name=?)))"
-            )
-            args.extend([store, store, store])
+            s_codes, s_names = stores_mod.expand_store_match_keys(conn, store=store)
+            sparts = [f"{ds.store_name_col}=?", "lower(trim(COALESCE(store_code,'')))=lower(trim(?))"]
+            args.extend([store, store])
+            if s_codes:
+                sparts.append(f"(trim(COALESCE(store_code,''))<>'' AND lower(trim(store_code)) IN ({','.join('?' * len(s_codes))}))")
+                args.extend(sorted(s_codes))
+            if s_names:
+                sparts.append(f"(trim(COALESCE(store_code,''))='' AND lower(trim(COALESCE(store_name,''))) IN ({','.join('?' * len(s_names))}))")
+                args.extend(sorted(s_names))
+            where.append("(" + " OR ".join(sparts) + ")")
         elif store and ds.store_name_col:
-            where.append(f"{ds.store_name_col}=?")
+            s_codes, s_names = stores_mod.expand_store_match_keys(conn, store=store)
+            sparts = [f"{ds.store_name_col}=?"]
             args.append(store)
+            if s_names:
+                sparts.append(f"lower(trim(COALESCE({ds.store_name_col},''))) IN ({','.join('?' * len(s_names))})")
+                args.extend(sorted(s_names))
+            if ds.store_code_col and s_codes:
+                sparts.append(f"lower(trim(COALESCE({ds.store_code_col},''))) IN ({','.join('?' * len(s_codes))})")
+                args.extend(sorted(s_codes))
+            where.append("(" + " OR ".join(sparts) + ")")
         if origin and ds.key == "renewal":
             where.append("origin=?")
             args.append(origin)
@@ -614,10 +635,23 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             reg_sql, reg_args = (" AND region=?", [region])
         if ds.key == "stock":
             stores_list = stock_store_options(conn, ctx["date"], region)
+        elif ds.store_name_col:
+            resolver = stores_mod.build_store_resolver(conn)
+            opts: set[str] = set()
+            sc_sel = ds.store_code_col if ds.store_code_col else "NULL"
+            for r_opt in conn.execute(
+                f"SELECT DISTINCT {sc_sel} AS c, {ds.store_name_col} AS n FROM {ds.table} "
+                f"WHERE snapshot_date=? AND {ds.store_name_col} IS NOT NULL{reg_sql}",
+                (ctx["date"], *reg_args),
+            ):
+                if r_opt["n"]:
+                    opts.add(r_opt["n"])
+                st_opt = resolver(r_opt["c"], r_opt["n"], allow_name_fallback=True)
+                if st_opt is not None and st_opt.get("name"):
+                    opts.add(st_opt["name"])
+            stores_list = sorted(opts)
         else:
-            stores_list = [x[0] for x in conn.execute(
-                f"SELECT DISTINCT {ds.store_name_col} FROM {ds.table} WHERE snapshot_date=? AND {ds.store_name_col} IS NOT NULL{reg_sql} ORDER BY 1",
-                (ctx["date"], *reg_args))] if ds.store_name_col else []
+            stores_list = []
         params = {"date": ctx["date"], "q": q, "region": region, "store": store, "origin": origin, "size": size,
                   "decision": decision, "scope_only": scope_only or ""}
 
@@ -632,7 +666,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             "status_cn": ex_mod.STATUS_CN, "kind_cn": ex_mod.KIND_CN,
             "decision": decision, "scope_only": scope_only, "stores_list": stores_list, "filters_on": any([q, region, store, origin, decision, scope_only]),
             "regions": regions(conn), "authorized": authorized, "ind": ind, "can_request": bool(ind and user.can_request),
-            "categories": ex_mod.CATEGORIES, "scoped": scope is not None, "scope_n": len(scope["names"]) if scope is not None else None, "ex_note": ex_mod.EXEMPTION_NOTE, "EXPLAIN": ex_mod.EXPLAIN,
+            "categories": ex_mod.CATEGORIES, "scoped": scope is not None, "scope_n": scope.get("store_count", len(scope["names"])) if scope is not None else None, "ex_note": ex_mod.EXEMPTION_NOTE, "EXPLAIN": ex_mod.EXPLAIN,
             "export_url": "/export/data/%s.xlsx?%s" % (ds.key, urlencode({k: v for k, v in params.items() if v not in ("", None)}))})
         return resp
 
@@ -741,21 +775,28 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 f"GROUP BY 1 ORDER BY c DESC LIMIT 50", (date,))]
             out[ds.key] = {"title": ds.title, "rows": tot, "excluded_rows": ex, "in_scope_rows": tot - ex,
                            "excluded_stores": stores}
-        match = calc.stock_matches_store_sql("s", "t")
         stock_tot = conn.execute(
             "SELECT COUNT(*) FROM (SELECT DISTINCT CASE WHEN trim(COALESCE(store_code,''))<>'' "
             "THEN 'c:'||lower(trim(store_code)) ELSE 'n:'||lower(trim(COALESCE(store_name,''))) END AS k "
             "FROM stock_items WHERE snapshot_date=?) WHERE k NOT IN ('c:','n:')", (date,)).fetchone()[0]
-        stock_hit = conn.execute(
-            f"SELECT COUNT(*) FROM stores t WHERE t.active=1 AND EXISTS ("
-            f"SELECT 1 FROM stock_items s WHERE s.snapshot_date=? AND {match})", (date,)).fetchone()[0]
+        resolver = stores_mod.build_store_resolver(conn)
+        matched_codes: set[str] = set()
+        for r_st in conn.execute(
+            "SELECT DISTINCT store_code, store_name FROM stock_items WHERE snapshot_date=?",
+            (date,),
+        ):
+            rc = str(r_st["store_code"] or "").strip()
+            rn = str(r_st["store_name"] or "").strip()
+            st_hit = resolver(rc, None, allow_name_fallback=False) if rc else resolver(None, rn, allow_name_fallback=True)
+            if st_hit is not None and st_hit.get("code"):
+                matched_codes.add(st_hit["code"])
+        active_total = conn.execute("SELECT COUNT(*) FROM stores WHERE active=1").fetchone()[0]
+        stock_hit = len(matched_codes)
         out["exemptions"] = ex_mod.flipped_counts(conn, date)
         out["exclusions"] = excl_mod.excluded_counts(conn, date)
         out["exclusion_rules"] = excl_mod.list_rules(conn)
         out["stock"] = {"title": "门店备件库存", "stores_in_stock": stock_tot, "stores_matched_to_store_table": stock_hit,
-                        "active_stores_without_stock": conn.execute(
-                            f"SELECT COUNT(*) FROM stores t WHERE t.active=1 AND NOT EXISTS ("
-                            f"SELECT 1 FROM stock_items s WHERE s.snapshot_date=? AND {match})", (date,)).fetchone()[0]}
+                        "active_stores_without_stock": max(0, active_total - stock_hit)}
         return out
 
     @app.get("/login", response_class=HTMLResponse)
@@ -1129,7 +1170,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return _TPL.TemplateResponse(request, "exemption_new.html", {
             **ctx, "region": region, "regions": regions(conn), "stores_list": stores_of(conn, region), "my_rows": mine, "req_kind": "exempt", "status_cn": ex_mod.STATUS_CN, "indicator": indicator, "kind": "exempt", "kind_cn": ex_mod.KIND_CN, "inds": ex_mod.INDICATORS, "ind": ex_mod.INDICATORS[indicator], "cands": cands, "q": q,
             "store": store, "categories": ex_mod.CATEGORIES, "msg": msg, "err": err, "scoped": scope is not None,
-            "scope_n": len(scope["names"]) if scope is not None else None, "ex_note": ex_mod.EXEMPTION_NOTE, "EXPLAIN": ex_mod.EXPLAIN, "cols": cols,
+            "scope_n": scope.get("store_count", len(scope["names"])) if scope is not None else None, "ex_note": ex_mod.EXEMPTION_NOTE, "EXPLAIN": ex_mod.EXPLAIN, "cols": cols,
             "back_url": "/exemptions/new?" + urlencode({k: v for k, v in dict(indicator=indicator, date=ctx["date"], region=region, store=store, q=q).items() if v}),
             "row": row, "ok": ok})
 
@@ -1145,7 +1186,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return _TPL.TemplateResponse(request, "exclusion_new.html", {
             **ctx, "region": region, "regions": regions(conn), "stores_list": stores_of(conn, region), "my_rows": mine, "req_kind": "exclude",
             "status_cn": ex_mod.STATUS_CN, "kind_cn": ex_mod.KIND_CN, "inds": ex_mod.INDICATORS, "cands": cands, "q": q, "store": store,
-            "msg": msg, "err": err, "scoped": scope is not None, "scope_n": len(scope["names"]) if scope is not None else None,
+            "msg": msg, "err": err, "scoped": scope is not None, "scope_n": scope.get("store_count", len(scope["names"])) if scope is not None else None,
             "EXPLAIN_EXCLUDE": ex_mod.EXPLAIN_EXCLUDE,
             "back_url": "/exclusions/new?" + urlencode({k: v for k, v in dict(date=ctx["date"], region=region, store=store, q=q).items() if v}),
             "row": row, "ok": ok})
@@ -1868,9 +1909,13 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
         # 3) 门店督导与申请提交人
         if ex_d:
+            resolver = stores_mod.build_store_resolver(conn)
+            st_canon = resolver(ex_d.get("store_code"), ex_d.get("store_name"), allow_name_fallback=True)
+            lookup_code = st_canon["code"] if st_canon is not None else (ex_d.get("store_code") or "")
+            lookup_name = st_canon["name"] if st_canon is not None else (ex_d.get("store_name") or "")
             st_row = conn.execute(
                 "SELECT supervisor, supervisor_phone FROM stores WHERE code=? OR name=? LIMIT 1",
-                (ex_d.get("store_code") or "", ex_d.get("store_name") or ""),
+                (lookup_code, lookup_name),
             ).fetchone()
             sup_name = (st_row["supervisor"] if st_row else "") or ""
             sup_phone = _norm_mobile(st_row["supervisor_phone"] if st_row else "")

@@ -18,7 +18,15 @@ from . import calc, config
 from .datasets import DATASETS
 from .db import connect, migrate
 from .loaders import load_directory_sources, load_report_workbook, to_db_rows
-from .stores import StoreSyncAborted, apply_dms_regions, region_lookup_factory, sync_from_bitable, sync_from_contacts, sync_from_directory_json
+from .stores import (
+    StoreSyncAborted,
+    apply_dms_regions,
+    mark_snapshot_store_groups_sig,
+    region_lookup_factory,
+    sync_from_bitable,
+    sync_from_contacts,
+    sync_from_directory_json,
+)
 
 
 def _today() -> str:
@@ -55,6 +63,7 @@ def ingest_datasets(conn: sqlite3.Connection, snap: str, data: dict, *, source: 
             (snap, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), source, json.dumps(files or {}, ensure_ascii=False),
              json.dumps(counts, ensure_ascii=False), region_mode or config.region_mode()))
     region_info = apply_dms_regions(conn, snap)
+    mark_snapshot_store_groups_sig(conn, snap, remapped=True)
     load_ms = int((time.perf_counter() - t0) * 1000)
     calc_ms = calc.compute_and_store(conn, snap, region_mode) if recompute else None
     return {"snapshot_date": snap, "rows": counts, "load_ms": load_ms, "calc_ms": calc_ms,
@@ -87,6 +96,7 @@ def recompute(conn: sqlite3.Connection, snap: str, region_mode: str | None = Non
                     f"UPDATE {ds.table} SET region=?, in_scope=? WHERE snapshot_date=? AND row_no=?",
                     [(*lookup(r[1], r[2], r[3]), snap, r[0]) for r in rows])
         apply_dms_regions(conn, snap)
+        mark_snapshot_store_groups_sig(conn, snap, remapped=True)
     return calc.compute_and_store(conn, snap, region_mode)
 
 

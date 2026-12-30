@@ -50,6 +50,151 @@ _CATALOG_THREAD_LOCK = threading.Lock()
 _SYNC_THREAD_LOCK = threading.Lock()
 _SYNC_THREAD_LOCAL = threading.local()
 
+
+# ------------------------------------------------------------------ 门店关联（store_groups）实时映射
+def _sg_module():
+    """延迟加载全平台共享 `mhero_auth.store_groups`，离线或缺失时优雅降级。"""
+    try:
+        from mhero_auth import store_groups as sg  # type: ignore
+
+        return sg
+    except ImportError:
+        return None
+
+
+def _sg_available() -> bool:
+    sg = _sg_module()
+    if sg is None:
+        return False
+    try:
+        return bool(sg.is_available())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _resolve_store_via_groups(raw_code: str, raw_name: str) -> dict[str, Any] | None:
+    """按最新「门店关联」快照将原始门店编码/名称解析为标准门店编码、标准门店名称与售后区域。"""
+    sg = _sg_module()
+    if sg is None:
+        return None
+    try:
+        if not sg.is_available():
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+
+    c = str(raw_code or "").strip()
+    n = str(raw_name or "").strip()
+    c_pending: dict[str, Any] | None = None
+
+    if c:
+        res = sg.resolve_store(c)
+        if res is None and c.upper() != c:
+            res = sg.resolve_store(c.upper())
+        if isinstance(res, dict):
+            st = str(res.get("status") or "")
+            if st == "mapped" and res.get("code") and res.get("name"):
+                return {
+                    "code": str(res["code"]).strip(),
+                    "name": str(res["name"]).strip(),
+                    "region": str(res.get("region") or "").strip(),
+                    "status": "mapped",
+                }
+            if st == "non_store":
+                return {"code": "", "name": "", "region": "", "status": "non_store"}
+            c_pending = {"code": "", "name": "", "region": "", "status": st or "pending"}
+
+    if n:
+        res = sg.resolve_store(n)
+        if isinstance(res, dict):
+            st = str(res.get("status") or "")
+            if st == "mapped" and res.get("code") and res.get("name"):
+                return {
+                    "code": str(res["code"]).strip(),
+                    "name": str(res["name"]).strip(),
+                    "region": str(res.get("region") or "").strip(),
+                    "status": "mapped",
+                }
+            if st == "non_store":
+                return {"code": "", "name": "", "region": "", "status": "non_store"}
+            return {"code": "", "name": "", "region": "", "status": st or "pending"}
+
+    return c_pending
+
+
+def apply_store_groups_to_record(record: dict[str, Any]) -> dict[str, Any]:
+    """对单条 DMS 业务记录实时应用「门店关联」映射，保留原始 raw_* 字段以便后续改绑立即生效。"""
+    if not isinstance(record, dict) or not _sg_available():
+        return record
+    raw_code = str(record["raw_store_code"] if "raw_store_code" in record else (record.get("store_code") or "")).strip()
+    raw_name = str(record["raw_store_name"] if "raw_store_name" in record else (record.get("store_name") or "")).strip()
+    raw_region = str(record["raw_region"] if "raw_region" in record else (record.get("region") or "")).strip()
+
+    out = dict(record)
+    out["raw_store_code"] = raw_code
+    out["raw_store_name"] = raw_name
+    out["raw_region"] = raw_region
+
+    resolved = _resolve_store_via_groups(raw_code, raw_name)
+    if resolved is not None:
+        st = resolved["status"]
+        if st == "mapped":
+            out["store_code"] = resolved["code"]
+            out["store_name"] = resolved["name"]
+            if resolved["region"]:
+                out["region"] = resolved["region"]
+            elif raw_region:
+                out["region"] = raw_region
+            out["store_mapping_status"] = "mapped"
+            return out
+        out["store_code"] = raw_code
+        out["store_name"] = raw_name
+        out["region"] = raw_region
+        out["store_mapping_status"] = st
+        return out
+
+    out["store_code"] = raw_code
+    out["store_name"] = raw_name
+    out["region"] = raw_region
+    out.pop("store_mapping_status", None)
+    return out
+
+
+def apply_store_groups_to_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """批量应用最新「门店关联」映射；离线/未配置时原样返回。"""
+    if not records or not _sg_available():
+        return records
+    return [apply_store_groups_to_record(r) for r in records]
+
+
+def _collect_store_groups_regions() -> dict[str, str]:
+    """从实时「门店关联」提取标准门店编码与已关联旧店编码 -> 售后区域映射。"""
+    sg = _sg_module()
+    if sg is None:
+        return {}
+    try:
+        if not sg.is_available():
+            return {}
+        out: dict[str, str] = {}
+        store_reg: dict[str, str] = {}
+        for item in sg.list_stores():
+            code = str(item.get("code") or "").strip().upper()
+            reg = str(item.get("region") or "").strip()
+            if code and reg:
+                out[code] = reg
+                store_reg[code] = reg
+        for rec in sg.get_store_mappings().values():
+            if not isinstance(rec, dict) or rec.get("status") != "mapped":
+                continue
+            raw_code = str(rec.get("raw_code") or "").strip().upper()
+            target_code = str(rec.get("target_code") or "").strip().upper()
+            reg = store_reg.get(target_code) or str(rec.get("region") or "").strip()
+            if raw_code and reg and raw_code not in out:
+                out[raw_code] = reg
+        return out
+    except Exception:  # noqa: BLE001
+        return {}
+
 # 业务数据集规范定义（对外展示仅使用自然中文业务名称）
 DATASET_SPECS: dict[str, dict[str, Any]] = {
     "maintenance_reminders": {
@@ -446,7 +591,7 @@ def parse_maintenance_reminders_xlsx(xlsx_path: str | Path) -> list[dict[str, An
                     task[key] = _cell_datetime_str(raw)
                 else:
                     task[key] = _cell_str(raw)
-            tasks.append(task)
+            tasks.append(apply_store_groups_to_record(task))
         return tasks
     finally:
         wb.close()
@@ -538,6 +683,7 @@ def parse_accident_orders_xlsx(
                     "sender_phone": _cell_str(row_dict.get("送修人电话")),
                 }
             )
+        records = apply_store_groups_to_records(records)
     finally:
         wb.close()
 
@@ -785,6 +931,13 @@ def export_store_regions(
         except sqlite3.Error:
             regions = {}
 
+    sg_regions = _collect_store_groups_regions()
+    if sg_regions:
+        # 门店关联标准映射优先，保留仅存在于 reportdb 的门店条目
+        merged = dict(regions)
+        merged.update(sg_regions)
+        regions = merged
+
     if not regions:
         return {"ok": False, "record_count": 0}
 
@@ -936,8 +1089,34 @@ def read_dataset_json(
     if spec["json_file"]:
         path = target_dir / spec["json_file"]
         if not path.is_file():
+            if dataset_id == "store_regions":
+                sg_regions = _collect_store_groups_regions()
+                if sg_regions:
+                    stamp = beijing_strftime("%Y-%m-%d %H:%M:%S")
+                    return {
+                        "dataset": "store_regions",
+                        "label": spec["label"],
+                        "synced_at": stamp,
+                        "snapshot_date": stamp[:10],
+                        "record_count": len(sg_regions),
+                        "regions": sg_regions,
+                    }
             return None
-        return json.loads(path.read_text(encoding="utf-8"))
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(payload, dict):
+            if dataset_id in {"maintenance_reminders", "accident_repair_orders"} and isinstance(payload.get("records"), list):
+                if _sg_available():
+                    payload = dict(payload)
+                    payload["records"] = apply_store_groups_to_records(payload["records"])
+            elif dataset_id == "store_regions":
+                sg_regions = _collect_store_groups_regions()
+                if sg_regions:
+                    merged = dict(payload.get("regions") or {})
+                    merged.update(sg_regions)
+                    payload = dict(payload)
+                    payload["regions"] = merged
+                    payload["record_count"] = len(merged)
+        return payload
     cat = load_catalog(data_dir=target_dir)
     meta = cat["datasets"].get(dataset_id)
     return meta if (meta and meta.get("ready")) else None

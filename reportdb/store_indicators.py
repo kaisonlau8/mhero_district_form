@@ -10,7 +10,7 @@ import sqlite3
 from collections import defaultdict
 from typing import Any
 
-from . import calc
+from . import calc, stores as stores_mod
 from .db import get_meta
 from .datasets import BY_KEY
 from .exclusions import NO_REGION_SQL, not_excluded, rule_match_sql, vin_excl_in_sql
@@ -40,7 +40,9 @@ def _resolve(by_code, by_name, code, name) -> dict | None:
 
 def compute(conn: sqlite3.Connection, snap: str) -> dict[str, Any]:
     """返回 {"stores": [...], "cells": {(store_code, region, ind): [den, num]}, "regions": [...]}。"""
-    by_code, by_name = _store_index(conn)
+    stores_mod.ensure_snapshot_mapped(conn, snap, recompute_results=False)
+    by_code, _by_name = _store_index(conn)
+    resolver = stores_mod.build_store_resolver(conn)
     stores: dict[str, dict] = {}
     for s in by_code.values():
         stores[s["code"]] = {"code": s["code"], "name": s["name"], "region": s["region"], "direct": s["direct_order"] is not None,
@@ -60,11 +62,11 @@ def compute(conn: sqlite3.Connection, snap: str) -> dict[str, Any]:
         # 与 calc._agg 同一 WHERE，只是多分一层门店/区域
         sql = (f"SELECT {sc} AS c, {sn} AS n, region AS rg, COUNT(*) AS den, SUM(CASE WHEN {expr} THEN 1 ELSE 0 END) AS h, "
                f"SUM(CASE WHEN COALESCE({ind.flag_col},'')<>? AND upper(trim(vin)) IN ({active_vin_sql(key)}) THEN 1 ELSE 0 END) AS fx "
-               f"FROM {t} WHERE snapshot_date=? AND {sn} IS NOT NULL AND in_scope=1 AND {xsql} GROUP BY {sc}, {sn}, region")
+               f"FROM {t} WHERE snapshot_date=? AND ({sc} IS NOT NULL OR {sn} IS NOT NULL) AND in_scope=1 AND {xsql} GROUP BY {sc}, {sn}, region")
         params = (ind.hit, ikey, snap, snap, ind.hit, key, snap, snap, snap, *xargs)
         for r in conn.execute(sql, params):
-            s = _resolve(by_code, by_name, r["c"], r["n"])
-            if not s:
+            s = resolver(r["c"], r["n"], allow_name_fallback=True)
+            if not s or s["code"] not in stores:
                 continue
             cell = stores[s["code"]]["ind"][key]
             cell["den"] += r["den"]
@@ -79,18 +81,18 @@ def compute(conn: sqlite3.Connection, snap: str) -> dict[str, Any]:
         sql = (f"SELECT {sc} AS c, {sn} AS n, SUM(CASE WHEN {m} THEN 1 ELSE 0 END) AS rule, "
                f"SUM(CASE WHEN NOT {m} AND {NO_REGION_SQL} THEN 1 ELSE 0 END) AS nr, "
                f"SUM(CASE WHEN NOT {m} AND NOT {NO_REGION_SQL} AND {vin_excl_in_sql()} THEN 1 ELSE 0 END) AS vn "
-               f"FROM {t} WHERE snapshot_date=? AND {sn} IS NOT NULL AND in_scope=1 GROUP BY {sc}, {sn}")
+               f"FROM {t} WHERE snapshot_date=? AND ({sc} IS NOT NULL OR {sn} IS NOT NULL) AND in_scope=1 GROUP BY {sc}, {sn}")
         for r in conn.execute(sql, (*ma, *ma, *ma, snap, snap, snap)):
-            s = _resolve(by_code, by_name, r["c"], r["n"])
-            if s:
+            s = resolver(r["c"], r["n"], allow_name_fallback=True)
+            if s and s["code"] in stores:
                 cell = stores[s["code"]]["ind"][key]
                 cell["ex_rule"] += r["rule"] or 0
                 cell["ex_noregion"] += r["nr"] or 0
                 cell["ex_vin"] += r["vn"] or 0
     # 待审批申请
     for r in conn.execute("SELECT indicator, store_code, store_name FROM exemptions WHERE status='pending'"):
-        s = _resolve(by_code, by_name, r["store_code"], r["store_name"])
-        if not s:
+        s = resolver(r["store_code"], r["store_name"], allow_name_fallback=True)
+        if not s or s["code"] not in stores:
             continue
         if r["indicator"] == EXCLUDE_ALL:
             stores[s["code"]]["pending_exclude"] += 1
