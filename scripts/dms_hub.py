@@ -983,6 +983,56 @@ _OWNER_CI_REQUIRED = ("客户编号", "客户姓名", "联系电话", "客户类
 _OWNER_CV_REQUIRED = ("VIN", "所属门店编码", "交付门店编码", "车主电话", "数据类型")
 
 
+def _normalize_plain_mobile(value: Any) -> str:
+    """提取完整 11 位大陆手机号（若已含 * 脱敏或非 11 位手机号则返回空串）。"""
+    raw = _cell_str(value)
+    if not raw or "*" in raw:
+        return ""
+    digits = "".join(ch for ch in raw if ch.isdigit())
+    if digits.startswith("86") and len(digits) == 13:
+        digits = digits[2:]
+    if len(digits) == 11 and digits[0] == "1" and digits[1] in "3456789":
+        return digits
+    return ""
+
+
+def _mobile_sha256(value: Any) -> str:
+    digits = _normalize_plain_mobile(value)
+    return hashlib.sha256(digits.encode("utf-8")).hexdigest() if digits else ""
+
+
+def _sanitize_owner_cv_record_phones(record: dict[str, Any]) -> dict[str, Any]:
+    """确保客户车辆关系 JSON 记录绝不落盘或返回 11 位明文手机号（仅保留不可逆 SHA-256 哈希）。"""
+    if not isinstance(record, dict):
+        return record
+    item = dict(record)
+    raw_owner_phone = item.pop("owner_phone", None)
+    if raw_owner_phone is not None:
+        h = _mobile_sha256(raw_owner_phone)
+        if h and not item.get("owner_phone_sha256"):
+            item["owner_phone_sha256"] = h
+    item.setdefault("owner_phone_sha256", "")
+
+    raw_driver_phone = item.get("driver_phone")
+    if raw_driver_phone is not None and _normalize_plain_mobile(raw_driver_phone):
+        item["driver_phone_sha256"] = _mobile_sha256(raw_driver_phone)
+        item["driver_phone"] = ""
+    return item
+
+
+def _sanitize_owner_ci_record_phones(record: dict[str, Any]) -> dict[str, Any]:
+    """确保客户信息 JSON 记录绝不落盘或返回 11 位明文手机号。"""
+    if not isinstance(record, dict):
+        return record
+    raw_phone = record.get("phone")
+    if raw_phone is not None and _normalize_plain_mobile(raw_phone):
+        item = dict(record)
+        item["phone_sha256"] = _mobile_sha256(raw_phone)
+        item["phone"] = ""
+        return item
+    return record
+
+
 def _clean_date_str(value: Any) -> str:
     if value is None:
         return ""
@@ -1084,16 +1134,18 @@ def parse_owner_customer_info_xlsx(xlsx_path: str | Path) -> list[dict[str, Any]
             if not cid:
                 continue
             records.append(
-                {
-                    "customer_id": cid,
-                    "customer_name": _cell_str(_get(row, "客户姓名")),
-                    "phone": _cell_str(_get(row, "联系电话")),
-                    "customer_type": _cell_str(_get(row, "客户类型")),
-                    "gender": _cell_str(_get(row, "性别")),
-                    "customer_attr": _cell_str(_get(row, "客户属性")),
-                    "id_type": _cell_str(_get(row, "证件类型")),
-                    "address": _cell_str(_get(row, "客户地址")),
-                }
+                _sanitize_owner_ci_record_phones(
+                    {
+                        "customer_id": cid,
+                        "customer_name": _cell_str(_get(row, "客户姓名")),
+                        "phone": _cell_str(_get(row, "联系电话")),
+                        "customer_type": _cell_str(_get(row, "客户类型")),
+                        "gender": _cell_str(_get(row, "性别")),
+                        "customer_attr": _cell_str(_get(row, "客户属性")),
+                        "id_type": _cell_str(_get(row, "证件类型")),
+                        "address": _cell_str(_get(row, "客户地址")),
+                    }
+                )
             )
         return records
     finally:
@@ -1134,30 +1186,32 @@ def parse_owner_customer_vehicles_xlsx(xlsx_path: str | Path) -> list[dict[str, 
             if not vin:
                 continue
             records.append(
-                {
-                    "vin": vin,
-                    "brand": _cell_str(_get(row, "车辆品牌")),
-                    "aftersales_series": _cell_str(_get(row, "售后车系")),
-                    "series_name": _cell_str(_get(row, "车系名称")),
-                    "model_name": _cell_str(_get(row, "车型名称")),
-                    "sales_model": _cell_str(_get(row, "销售车型")),
-                    "plate_no": _cell_str(_get(row, "车牌号")),
-                    "driver_id": _cell_str(_get(row, "用车人ID")),
-                    "driver_name": _cell_str(_get(row, "用车人姓名")),
-                    "driver_phone": _cell_str(_get(row, "用车人电话")),
-                    "store_code": _cell_str(_get(row, "所属门店编码")),
-                    "store_name": _cell_str(_get(row, "所属门店名称")),
-                    "delivery_store_code": _cell_str(_get(row, "交付门店编码")),
-                    "delivery_store_name": _cell_str(_get(row, "交付门店名称")),
-                    "owner_name": _cell_str(_get(row, "车主姓名/企业名称")),
-                    "owner_phone": _cell_str(_get(row, "车主电话")),
-                    "owner_id": _cell_str(_get(row, "车主ID")),
-                    "data_type": _cell_str(_get(row, "数据类型")),
-                    "vip_attr": _cell_str(_get(row, "VIP属性")),
-                    "vip_level": _cell_str(_get(row, "VIP等级")),
-                    "abnormal_tag": _cell_str(_get(row, "异常车辆标签")),
-                    "created_at": _clean_date_str(_get(row, "创建时间")),
-                }
+                _sanitize_owner_cv_record_phones(
+                    {
+                        "vin": vin,
+                        "brand": _cell_str(_get(row, "车辆品牌")),
+                        "aftersales_series": _cell_str(_get(row, "售后车系")),
+                        "series_name": _cell_str(_get(row, "车系名称")),
+                        "model_name": _cell_str(_get(row, "车型名称")),
+                        "sales_model": _cell_str(_get(row, "销售车型")),
+                        "plate_no": _cell_str(_get(row, "车牌号")),
+                        "driver_id": _cell_str(_get(row, "用车人ID")),
+                        "driver_name": _cell_str(_get(row, "用车人姓名")),
+                        "driver_phone": _cell_str(_get(row, "用车人电话")),
+                        "store_code": _cell_str(_get(row, "所属门店编码")),
+                        "store_name": _cell_str(_get(row, "所属门店名称")),
+                        "delivery_store_code": _cell_str(_get(row, "交付门店编码")),
+                        "delivery_store_name": _cell_str(_get(row, "交付门店名称")),
+                        "owner_name": _cell_str(_get(row, "车主姓名/企业名称")),
+                        "owner_phone_sha256": _mobile_sha256(_get(row, "车主电话")),
+                        "owner_id": _cell_str(_get(row, "车主ID")),
+                        "data_type": _cell_str(_get(row, "数据类型")),
+                        "vip_attr": _cell_str(_get(row, "VIP属性")),
+                        "vip_level": _cell_str(_get(row, "VIP等级")),
+                        "abnormal_tag": _cell_str(_get(row, "异常车辆标签")),
+                        "created_at": _clean_date_str(_get(row, "创建时间")),
+                    }
+                )
             )
         return apply_store_groups_to_owner_cv_records(records)
     finally:
@@ -1709,10 +1763,15 @@ def read_dataset_json(
                 if _sg_available():
                     payload = dict(payload)
                     payload["records"] = apply_store_groups_to_owner_vehicle_records(payload["records"])
+            elif dataset_id == "owner_customer_info" and isinstance(payload.get("records"), list):
+                payload = dict(payload)
+                payload["records"] = [_sanitize_owner_ci_record_phones(r) for r in payload["records"]]
             elif dataset_id in {"owner_customer_vehicles", "customer_vehicle_relations"} and isinstance(payload.get("records"), list):
+                payload = dict(payload)
+                recs = [_sanitize_owner_cv_record_phones(r) for r in payload["records"]]
                 if _sg_available():
-                    payload = dict(payload)
-                    payload["records"] = apply_store_groups_to_owner_cv_records(payload["records"])
+                    recs = apply_store_groups_to_owner_cv_records(recs)
+                payload["records"] = recs
             elif dataset_id == "store_regions":
                 sg_regions = _collect_store_groups_regions()
                 if sg_regions:

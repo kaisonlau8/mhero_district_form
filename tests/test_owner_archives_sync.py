@@ -9,8 +9,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
+import re
 import stat
 import threading
 import time
@@ -188,6 +190,32 @@ def test_parse_publish_permissions_and_live_store_groups_hotreload(tmp_path: Pat
     assert cv_by_vin["LDP917OWNER000001"]["region"] == "华中区"
     assert cv_by_vin["LDP917OWNER000002"]["store_mapping_status"] == "non_store"
     assert cv_by_vin["LDP917OWNER000002"]["abnormal_tag"] == "Beta车"
+
+    # 隐私加固校验：落盘 JSON 与 API 返回绝不含任何 11 位明文手机号，仅输出 owner_phone_sha256
+    plain_phone_re = re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")
+    assert "owner_phone" not in cv_by_vin["LDP917OWNER000001"]
+    assert cv_by_vin["LDP917OWNER000001"]["owner_phone_sha256"] == hashlib.sha256(b"13800000001").hexdigest()
+    assert cv_by_vin["LDP917OWNER000002"]["owner_phone_sha256"] == hashlib.sha256(b"13900000002").hexdigest()
+    for fname in ("owner_vehicle_files.json", "owner_customer_info.json", "owner_customer_vehicles.json"):
+        raw_txt = (hub_dir / fname).read_text(encoding="utf-8")
+        assert not plain_phone_re.search(raw_txt), f"发现明文手机号残留: {fname}"
+    for ds_id in ("owner_vehicle_files", "owner_customer_info", "owner_customer_vehicles", "customer_vehicle_relations"):
+        resp_txt = client.get(f"/api/v1/datasets/{ds_id}").get_data(as_text=True)
+        assert not plain_phone_re.search(resp_txt), f"API 返回含明文手机号: {ds_id}"
+
+    # 读取期兜底：即使磁盘上存在旧格式含明文 owner_phone 的 JSON，接口读取时也立即剥离并转为 SHA-256
+    legacy_json_path = hub_dir / "owner_customer_vehicles.json"
+    legacy_blob = json.loads(legacy_json_path.read_text(encoding="utf-8"))
+    legacy_blob["records"][0]["owner_phone"] = "13800000001"
+    legacy_blob["records"][0].pop("owner_phone_sha256", None)
+    legacy_json_path.write_text(json.dumps(legacy_blob, ensure_ascii=False), encoding="utf-8")
+    scrubbed_txt = client.get("/api/v1/datasets/owner_customer_vehicles").get_data(as_text=True)
+    assert not plain_phone_re.search(scrubbed_txt)
+    scrubbed_rec = next(r for r in json.loads(scrubbed_txt)["records"] if r["vin"] == "LDP917OWNER000001")
+    assert "owner_phone" not in scrubbed_rec
+    assert scrubbed_rec["owner_phone_sha256"] == hashlib.sha256(b"13800000001").hexdigest()
+    # 恢复干净落盘
+    dms_hub.publish_owner_customer_vehicles_xlsx(cv_xlsx)
 
     # 向后兼容 xlsx 下载入口
     for ds_id in ("owner_vehicle_files", "owner_customer_info", "owner_customer_vehicles", "customer_vehicle_relations"):
