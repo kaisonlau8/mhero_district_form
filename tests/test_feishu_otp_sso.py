@@ -35,6 +35,7 @@ def _make_sso_payload(
     iat: float | None = None,
     exp: float | None = None,
     nxt: str = "",
+    npw: bool = False,
 ) -> dict:
     now = time.time()
     p = {
@@ -52,6 +53,8 @@ def _make_sso_payload(
     }
     if nxt:
         p["next"] = nxt
+    if npw:
+        p["npw"] = True
     return p
 
 
@@ -312,3 +315,60 @@ def test_feishu_otp_logout_clears_sso_and_redirects_to_hub_logout(otp_env):
         assert r_lo.headers["location"] == "https://oa-m-hero.41box.com/_auth/logout"
         sc_lo = " ; ".join(r_lo.headers.get_list("set-cookie"))
         assert f"{SSO_COOKIE_DEFAULT}=" in sc_lo and "Max-Age=0" in sc_lo
+
+
+def test_mh_sso_npw_forces_password_setup_redirect_and_api_403(otp_env):
+    """未完成首次设密的 mh_sso（npw=True）：浏览器请求 302 拦截至 /_auth/set-password，API 返回 403 password_setup_required。"""
+    app = otp_env["app"]
+    gw_hdr = {"X-Forwarded-Host": "sso-after-sales.m-hero.com"}
+    old_hdr = {"Host": "m-hero-report.41box.com", "X-Forwarded-Proto": "https"}
+
+    c = TestClient(app)
+    c.cookies.set(SSO_COOKIE_DEFAULT, sign_sso_token(SSO_SECRET, _make_sso_payload("13800001001", dn="新用户", npw=True)))
+
+    # 1) 统一网关页面访问 -> 302 至 https://sso-after-sales.m-hero.com/_auth/set-password?next=/report<path>
+    r_home = c.get("/", headers=gw_hdr, follow_redirects=False)
+    assert r_home.status_code == 302
+    assert r_home.headers["location"] == "https://sso-after-sales.m-hero.com/_auth/set-password?next=%2Freport%2F"
+
+    r_sub = c.get("/tables/summary?date=2026-01-01", headers=gw_hdr, follow_redirects=False)
+    assert r_sub.status_code == 302
+    assert r_sub.headers["location"] == (
+        "https://sso-after-sales.m-hero.com/_auth/set-password?next="
+        + quote("/report/tables/summary?date=2026-01-01", safe="")
+    )
+
+    # 2) 旧独立域名页面访问 -> 302 至 <hub_base>/_auth/set-password?next=<full_url>
+    r_old = c.get("/tables/summary", headers=old_hdr, follow_redirects=False)
+    assert r_old.status_code == 302
+    assert r_old.headers["location"] == (
+        "https://oa-m-hero.41box.com/_auth/set-password?next="
+        + quote("https://m-hero-report.41box.com/tables/summary", safe="")
+    )
+
+    # 3) API 与导出请求 -> 403 {"error": "password_setup_required", "redirect": ...}
+    r_api = c.get("/api/tables", headers=gw_hdr, follow_redirects=False)
+    assert r_api.status_code == 403
+    body = r_api.json()
+    assert body["error"] == "password_setup_required"
+    assert body["redirect"] == "https://sso-after-sales.m-hero.com/_auth/set-password?next=%2Freport%2Fapi%2Ftables"
+
+    # 4) 含 npw=True 的旧域 ticket 回调同样拦截至 /_auth/set-password，不签发 reportdb_session
+    tkt = mint_sso_ticket(
+        SSO_SECRET,
+        _make_sso_payload("13800001001", dn="新用户", nxt="/tables/summary", npw=True),
+        ttl=60,
+    )
+    c_tkt = TestClient(app, base_url="https://m-hero-report.41box.com")
+    r_tkt = c_tkt.get(f"/_auth/callback?ticket={quote(tkt, safe='')}", headers=old_hdr, follow_redirects=False)
+    assert r_tkt.status_code == 302
+    assert r_tkt.headers["location"] == (
+        "https://oa-m-hero.41box.com/_auth/set-password?next="
+        + quote("https://m-hero-report.41box.com/tables/summary", safe="")
+    )
+    assert "reportdb_session=" not in " ; ".join(r_tkt.headers.get_list("set-cookie"))
+
+    # 5) 完成设密重签 npw=False 后立即放行
+    c.cookies.set(SSO_COOKIE_DEFAULT, sign_sso_token(SSO_SECRET, _make_sso_payload("13800001001", dn="新用户", npw=False)))
+    assert c.get("/", headers=gw_hdr, follow_redirects=False).status_code == 200
+    assert c.get("/api/tables", headers=gw_hdr, follow_redirects=False).status_code == 200

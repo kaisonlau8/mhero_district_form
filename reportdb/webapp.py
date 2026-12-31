@@ -185,6 +185,9 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             super().__init__(message)
             self.message = message
 
+    class PasswordSetupRequired(Exception):
+        pass
+
     def _norm_role(raw: Any) -> str:
         r = str(raw or "").strip().lower()
         if r in ("admin", "readonly_admin", "supervisor", "store", "user"):
@@ -281,6 +284,17 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             return f"https://{_UNIFIED_GATEWAY_HOST}/_auth/login?next={quote(full_next, safe='')}"
         full_url = _report_public_base(request) + nxt
         return f"{_hub_base_url(request)}/_auth/login?next={quote(full_url, safe='')}"
+
+    def _hub_set_password_url(request: Request, next_path: str = "/") -> str:
+        nxt = safe_next(next_path)
+        if _request_host_only(request) == _UNIFIED_GATEWAY_HOST:
+            if nxt == "/report" or nxt.startswith("/report/"):
+                full_next = nxt
+            else:
+                full_next = "/report" + (nxt if nxt.startswith("/") else "/" + nxt)
+            return f"https://{_UNIFIED_GATEWAY_HOST}/_auth/set-password?next={quote(full_next, safe='')}"
+        full_url = _report_public_base(request) + nxt
+        return f"{_hub_base_url(request)}/_auth/set-password?next={quote(full_url, safe='')}"
 
     def _hub_logout_url(request: Request) -> str:
         return f"{_hub_base_url(request)}/_auth/logout"
@@ -738,6 +752,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         sso_data, sso_tok, sso_stale = _sso_payload_from_request(request)
         got = service.load_session(conn, request.cookies.get(service.SESSION_COOKIE))
         if sso_data is not None:
+            if sso_data.get("npw") and request.url.path != "/logout":
+                raise PasswordSetupRequired()
             row = _provision_sso_payload(conn, sso_data)
             if got is not None and got[0]["username"] == row["username"]:
                 csrf_tok = got[1]
@@ -853,6 +869,23 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             )
         _clear_auth_cookies(request, resp)
         return resp
+
+    @app.exception_handler(PasswordSetupRequired)
+    def _pwd_setup_required(request: Request, exc: PasswordSetupRequired):
+        nxt = request.url.path + (("?" + request.url.query) if request.url.query else "")
+        target = _hub_set_password_url(request, nxt)
+        accept = (request.headers.get("accept") or "").lower()
+        is_api = (
+            request.url.path.startswith(("/api/", "/export/"))
+            or ("application/json" in accept and "text/html" not in accept)
+            or request.headers.get("x-requested-with", "").lower() == "xmlhttprequest"
+        )
+        if is_api:
+            return JSONResponse(
+                {"error": "password_setup_required", "message": "请先完成登录密码设置", "redirect": target},
+                status_code=403,
+            )
+        return RedirectResponse(target, status_code=302)
 
     def safe_next(n: str | None) -> str:
         return n if n and n.startswith("/") and not n.startswith("//") and "\\" not in n else "/"
@@ -1803,6 +1836,9 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 "<meta charset=utf-8><p>登录状态已失效，请重新登录</p><p><a href='/login'>重新登录</a></p>",
                 status_code=401,
             )
+        nxt = safe_next(str(data.get("next") or request.query_params.get("next") or "/"))
+        if data.get("npw"):
+            return RedirectResponse(_hub_set_password_url(request, nxt), status_code=302)
         row = _provision_sso_payload(conn, data)
         # 校验是否有权进入「区域报表」（无权时抛出 NoAppAccess 返回友好 403 页）
         _build_live_principal(
@@ -1812,7 +1848,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             token_apps=tuple(data.get("ap") or ()),
             sso_payload=data,
         )
-        nxt = safe_next(str(data.get("next") or request.query_params.get("next") or "/"))
         resp = RedirectResponse(nxt, status_code=303)
         resp.delete_cookie(STATE_COOKIE, path="/")
         return start_session(request, conn, row, resp)
@@ -1821,6 +1856,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def login_page(request: Request, next: str = "/", conn=Depends(get_conn)):
         sso_data, _sso_tok, sso_stale = _sso_payload_from_request(request)
         if sso_data is not None:
+            if sso_data.get("npw"):
+                return RedirectResponse(_hub_set_password_url(request, safe_next(next)), status_code=302)
             row = _provision_sso_payload(conn, sso_data)
             _build_live_principal(conn, row, "login-check", token_apps=tuple(sso_data.get("ap") or ()), sso_payload=sso_data)
             return RedirectResponse(safe_next(next), status_code=303)
