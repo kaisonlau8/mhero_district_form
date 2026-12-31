@@ -29,7 +29,7 @@
     {% if is_admin %}<td><div class="ant-flex">
       <form method="post" action="/settings/exclusion-rules/{{ r.id }}/toggle"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="ant-btn ant-btn-sm {{ 'ant-btn-danger' if r.enabled }}">{{ '停用' if r.enabled else '启用' }}</button></form>
       <form method="post" action="/settings/exclusion-rules/{{ r.id }}/delete"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="ant-btn ant-btn-sm ant-btn-danger" type="submit" data-confirm-title="确认删除规则" data-confirm-msg="删除规则并重算全部快照？" data-confirm-danger="1"><svg class="ai" aria-hidden="true"><use href="#i-delete"/></svg>删除</button></form></div></td>{% endif %}</tr>
-  {% else %}<tr><td colspan="{{ 10 if is_admin else 9 }}"><div class="ant-empty"><div class="ant-empty-image"><svg class="ai" aria-hidden="true"><use href="#i-inbox"/></svg></div><div class="ant-empty-title">还没有规则</div><div class="ant-empty-desc">{% if is_admin %}在下方「新增规则」先预览影响行数再添加。{% else %}当前暂无剔除规则。{% endif %}</div></div></td></tr>{% endfor %}</tbody></table></div>
+  {% else %}<tr><td colspan="{{ 10 if is_admin else 9 }}"><div class="ant-empty"><div class="ant-empty-image"><svg class="ai" aria-hidden="true"><use href="#i-inbox"/></svg></div><div class="ant-empty-title">暂无剔除规则</div><div class="ant-empty-desc">{% if is_admin %}可在下方「新增规则」预览影响行数后确认添加。{% else %}当前暂无已配置的剔除规则。{% endif %}</div></div></td></tr>{% endfor %}</tbody></table></div>
   <p class="muted" style="margin:8px 0 0">「命中行」包含不在「猛士联络人」门店名单内的行；「实际剔除」为本规则带来的新增变化。</p>
   </div>
 </div>
@@ -46,7 +46,7 @@
     <div class="ant-filter-item"><label>值</label><input class="ant-input" name="pv_value" value="{{ pv_in.value }}" placeholder="匹配值，如 出口车专用" required></div>
     <div class="ant-filter-actions"><button class="ant-btn" type="submit"><svg class="ai" aria-hidden="true"><use href="#i-search"/></svg>预览影响行数</button></div>
   </form>
-  {% if pv %}<div class="ant-alert ant-alert-info ant-mt-2"><span class="ant-alert-icon"><svg class="ai" aria-hidden="true"><use href="#i-info-circle"/></svg></span><div class="ant-alert-content">{% if pv.matched is none %}还没有快照可预览{% else %}快照 {{ pv.snapshot_date }}：共 {{ pv.total }} 行，命中 <b>{{ pv.matched }}</b> 行，其中计入范围内（会真正被剔除）<b>{{ pv.effective }}</b> 行。
+  {% if pv %}<div class="ant-alert ant-alert-info ant-mt-2"><span class="ant-alert-icon"><svg class="ai" aria-hidden="true"><use href="#i-info-circle"/></svg></span><div class="ant-alert-content">{% if pv.matched is none %}当前暂无可预览的快照数据{% else %}快照 {{ pv.snapshot_date }}：共 {{ pv.total }} 行，命中 <b>{{ pv.matched }}</b> 行，其中计入范围内（实际剔除）<b>{{ pv.effective }}</b> 行。
     {% for s in pv.stores %}<br>{{ s.store }}：{{ s.rows }} 行{% if not s.in_scope %}（已不在门店表）{% endif %}{% endfor %}{% endif %}</div></div>
   {% if pv.matched is not none %}<form method="post" action="/settings/exclusion-rules/add" class="ant-filter-bar ant-mt-2"><input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="dataset" value="{{ pv_in.dataset }}"><input type="hidden" name="column" value="{{ pv_in.column }}"><input type="hidden" name="match" value="{{ pv_in.match }}"><input type="hidden" name="value" value="{{ pv_in.value }}">

@@ -337,16 +337,16 @@
   })();
   </script>
   {% if user and user.preview_admin %}<div id="preview-banner">
-    <span><svg class="ai" aria-hidden="true"><use href="#i-eye"/></svg>只读预览：你（{{ person_name(user.preview_admin) }}）正在以督导「{{ person_name(user.display_name, user.username) }}」的身份查看，所有提交已禁用。</span>
+    <span><svg class="ai" aria-hidden="true"><use href="#i-eye"/></svg>只读预览模式：当前由 {{ person_name(user.preview_admin) }} 以督导「{{ person_name(user.display_name, user.username) }}」视角浏览，数据修改功能已禁用。</span>
     <form method="post" action="/admin/preview/exit"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn btn-sm" id="preview-exit">退出预览</button></form></div>{% endif %}
   {% set parent_url = '/admin/exemptions' if (P.startswith('/admin/exemptions/') or P.startswith('/admin/exclusions/')) else '/settings/spare-parts' if P.startswith('/settings/spare-parts/') else '/stores' if P.startswith('/stores/') else '/' %}
   {% set parent_label = '审批列表' if (P.startswith('/admin/exemptions/') or P.startswith('/admin/exclusions/')) else '备件名单设置' if P.startswith('/settings/spare-parts/') else '门店指标' if P.startswith('/stores/') else '首页' %}
   <div class="{% block container_class %}container{% endblock %}"{% if P not in ['/', '/login'] %} data-ds-back="{{ parent_url }}{% if date %}?date={{ date }}{% endif %}" data-ds-back-label="{{ parent_label }}"{% endif %}>
-    {% if user and user.role == 'readonly_admin' and (P.startswith('/admin') or P.startswith('/settings')) %}<div class="ant-alert ant-alert-info" id="readonly-banner"><span class="ant-alert-icon"><svg class="ai" aria-hidden="true"><use href="#i-info-circle"/></svg></span><div class="ant-alert-content">你是只读管理员：可以查看全部管理页和导出，不能审批、修改设置或管理账号。</div></div>{% endif %}
+    {% if user and user.role == 'readonly_admin' and (P.startswith('/admin') or P.startswith('/settings')) %}<div class="ant-alert ant-alert-info" id="readonly-banner"><span class="ant-alert-icon"><svg class="ai" aria-hidden="true"><use href="#i-info-circle"/></svg></span><div class="ant-alert-content">当前身份为只读管理员，可查阅全部管理视图并导出报表，不支持执行审批、配置变更及账号维护。</div></div>{% endif %}
     {% block body %}{% endblock %}
     <footer class="ant-page-footer">
       <div>
-        {% if date %}快照 {{ date }}{% endif %}{% if snap.ingested_at %} · 数据更新 {{ snap.ingested_at }}{% endif %}{% if stores_synced_at %} · 门店同步 {{ stores_synced_at }}{% endif %}{% if mode!='store' %} · 诊断模式{% endif %}
+        {% if date %}快照 {{ date }}{% endif %}{% if snap.ingested_at %} · 数据更新 {{ snap.ingested_at }}{% endif %}
       </div>
       <div style="text-align:center;margin-top:12px">猛士科技 · 交付服务部 · 服务运营 · 刘明轩开发</div>
     </footer>

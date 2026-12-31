@@ -46,7 +46,7 @@
 <details class="ant-collapse ant-collapse-ghost ant-mt-2">
   <summary><svg class="ai" aria-hidden="true"><use href="#i-info-circle"/></svg>口径说明</summary>
   <div class="ant-collapse-content">
-  <p class="legend">已修正 = 已批准、真正把「否」改成「是」的车辆行数（已计入分子）；已剔除 = 被扣除出分子分母的行数（规则=剔除规则命中 / 无区域=DMS 导出无区域 / 整车=已批准的整车剔除）。整车待审批剔除：{{ st.pending_exclude }} 辆（未生效）。</p>
+  <p class="legend">已修正指经审批通过、结果由「否」调整为「是」并计入分子的记录数；已剔除指按统计规则或整车剔除审批不计入分子与分母的记录数。待审批整车剔除：{{ st.pending_exclude }} 辆（审批通过前暂不生效）。</p>
   </div>
 </details>
 {% else %}

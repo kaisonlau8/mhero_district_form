@@ -102,19 +102,19 @@ function renderStatus(options = {}) {
   if (state.template) {
     templateHint.textContent = `当前模板：${state.template.name}`;
   } else {
-    templateHint.textContent = "默认使用标准模板，也可以额外上传新的“区域各指标情况一览”模板文件。";
+    templateHint.textContent = "默认采用标准报表模板，亦可按需上传自定义报表模板文件（.xlsx）。";
   }
 
   generateButton.disabled = !allRequiredReady() || state.generating;
 
   if (!state.generating && !preserveMessage) {
     if (state.unknownFiles.length > 0) {
-      setMessage(`有 ${state.unknownFiles.length} 个文件未识别，已忽略。`, "warn");
+      setMessage(`共有 ${state.unknownFiles.length} 份文件未匹配标准报表类型，已自动跳过。`, "warn");
     } else if (allRequiredReady()) {
-      setMessage("文件已齐，可以直接生成并下载。", "success");
+      setMessage("7 份源报表已就绪，可点击生成并下载汇总报表。", "success");
     } else {
       const missing = REQUIRED_TYPES.filter((item) => !state.files.has(item.key)).map((item) => item.label);
-      setMessage(`还缺 ${missing.length} 份：${missing.join("、")}`, "neutral");
+      setMessage(`待上传 ${missing.length} 份源报表：${missing.join("、")}`, "neutral");
     }
   }
 }
@@ -165,7 +165,7 @@ async function generateReport() {
 
   state.generating = true;
   generateButton.disabled = true;
-  setMessage("正在处理 Excel 并生成下载文件，请稍等……", "neutral");
+  setMessage("正在汇总计算并生成报表文件，请稍候…", "neutral");
 
   try {
     const response = await fetch("/api/generate", {
@@ -195,9 +195,9 @@ async function generateReport() {
       const base64Content = btoa(binary);
       const result = await api.save_report(filename, base64Content);
       if (!result?.ok) {
-        throw new Error(result?.message || "保存文件时失败。");
+        throw new Error(result?.message || "文件保存失败，请重试。");
       }
-      setMessage("Excel 已生成并保存。打开后，“总表”会按模板公式自动重算。", "success");
+      setMessage("汇总报表已生成并保存。", "success");
     } else {
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
@@ -207,7 +207,7 @@ async function generateReport() {
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
-      setMessage("Excel 已生成并开始下载。打开后，“总表”会按模板公式自动重算。", "success");
+      setMessage("汇总报表已生成并开始下载。", "success");
     }
   } catch (error) {
     setMessage(error.message || "生成失败，请检查文件是否完整。", "error");

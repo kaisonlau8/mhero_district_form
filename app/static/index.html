@@ -23,7 +23,7 @@
           <div class="drop-card" id="sourceDrop">
             <div class="drop-copy">
               <h2>上传 7 份源报表</h2>
-              <p>直接拖进来，或点击选择多个 Excel（.xlsx）文件。</p>
+              <p>拖拽文件至此处，或点击选择多份源报表文件（.xlsx）。</p>
             </div>
             <button class="ghost-button" id="pickSourceButton" type="button">选择文件</button>
             <input id="sourceInput" type="file" accept=".xlsx" multiple hidden />
@@ -31,8 +31,8 @@
 
           <div class="template-card">
             <div>
-              <h2>模板</h2>
-              <p id="templateHint">默认使用标准模板，也可以额外上传新的“区域各指标情况一览”模板文件。</p>
+              <h2>报表模板</h2>
+              <p id="templateHint">默认采用标准报表模板，亦可按需上传自定义报表模板文件（.xlsx）。</p>
             </div>
             <button class="ghost-button" id="pickTemplateButton" type="button">替换模板</button>
             <input id="templateInput" type="file" accept=".xlsx" hidden />
@@ -41,7 +41,7 @@
           <div class="status-grid" id="statusGrid"></div>
 
           <div class="action-row">
-            <div class="message" id="messageBox">等待上传文件。</div>
+            <div class="message" id="messageBox">请上传 7 份源报表文件以生成汇总报表。</div>
             <button class="primary-button" id="generateButton" type="button" disabled>生成并下载 Excel</button>
           </div>
         </section>

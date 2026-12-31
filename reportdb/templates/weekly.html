@@ -343,7 +343,7 @@
           <td>{{ '在用' if h.status == 'active' else '旧版' }}</td>
           <td>{{ h.source_filename or '' }}{% if model.can_import and h.kind == 'operation' %} · <a href="weekly/imports/{{ h.id }}/source.xlsx">原件</a>{% endif %}</td>
         </tr>
-        {% else %}<tr><td colspan="7" class="gmiss">还没有记录。</td></tr>{% endfor %}
+        {% else %}<tr><td colspan="7" class="gmiss">暂无导入记录</td></tr>{% endfor %}
       </tbody>
     </table>
     </div>

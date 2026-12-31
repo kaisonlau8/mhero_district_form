@@ -21,7 +21,7 @@
   <div class="ant-card-body">
   <div class="tw ant-table-wrap"><table class="sortable sticky1"><thead><tr>{% for h in b.headers %}<th class="{{ 'num' if loop.index>1 else '' }}">{{ h }}</th>{% endfor %}</tr></thead>
   <tbody>{% for r in b.rows %}<tr>{% for c in r %}<td class="{{ c.cls }}" data-v="{{ c.v }}">{% if c.t=='是' %}<span class="ok">是</span>{% elif c.t=='否' %}<span class="bad">否</span>{% else %}{{ c.t }}{% endif %}</td>{% endfor %}</tr>
-  {% else %}<tr><td colspan="{{ b.headers|length }}"><div class="ant-empty"><div class="ant-empty-image"><svg class="ai" aria-hidden="true"><use href="#i-inbox"/></svg></div><div class="ant-empty-title">{% if store_unbound %}当前账号尚未绑定门店{% elif region or q %}筛选无结果{% else %}暂无数据{% endif %}</div><div class="ant-empty-desc">{% if store_unbound %}请联系管理员在权限管理中心为您绑定所属门店后再查看本店数据。{% elif region or q %}当前筛选条件下没有匹配的行。{% else %}该快照还没有这张表的数据。{% endif %}</div></div></td></tr>{% endfor %}</tbody>
+  {% else %}<tr><td colspan="{{ b.headers|length }}"><div class="ant-empty"><div class="ant-empty-image"><svg class="ai" aria-hidden="true"><use href="#i-inbox"/></svg></div><div class="ant-empty-title">{% if store_unbound %}当前账号尚未绑定门店{% elif region or q %}筛选无结果{% else %}暂无数据{% endif %}</div><div class="ant-empty-desc">{% if store_unbound %}请联系管理员在权限管理中心为您绑定所属门店后再查看本店数据。{% elif region or q %}当前筛选条件下没有匹配的记录。{% else %}当前快照暂无该报表数据。{% endif %}</div></div></td></tr>{% endfor %}</tbody>
   {% if b.total %}<tfoot><tr>{% for c in b.total %}<td class="{{ c.cls }}">{{ c.t if c.v!='' or c.cls else '' }}</td>{% endfor %}</tr></tfoot>{% endif %}
   </table></div></div>
 </div>
