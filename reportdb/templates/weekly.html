@@ -147,7 +147,7 @@
     {% endif %}
   </form>
 </header>
-{% if msg and not shot %}<div class="ant-alert ant-alert-success"><div class="ant-alert-content">{{ msg }}</div></div>{% endif %}
+{% if msg and not shot %}<div class="ant-alert ant-alert-success ant-alert-toast-auto"><div class="ant-alert-content">{{ msg }}</div></div>{% endif %}
 
 {% macro bars(panel, field, title, unit) %}
 <div class="bar-chart" data-chart="{{ field }}">

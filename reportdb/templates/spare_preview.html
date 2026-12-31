@@ -35,7 +35,7 @@
   <form method="post" action="/settings/spare-parts/confirm" class="ant-filter-bar ant-mt-3"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="draft_id" value="{{ draft.id }}">
     <div class="ant-filter-item"><label>生效日期（含）</label><input class="ant-input" type="date" name="effective_from" value="{{ today }}" required></div>
     <div class="ant-filter-item"><label>备注</label><input class="ant-input" name="note" maxlength="200" placeholder="例如：新增 3 个保养件"></div>
-    <div class="ant-filter-actions"><button class="ant-btn ant-btn-primary" onclick="return confirm('确认生效？将从该日期起重算常备件备库率')">确认生效并重算</button></div>
+    <div class="ant-filter-actions"><button class="ant-btn ant-btn-primary" type="submit" data-confirm-title="确认生效" data-confirm-msg="确认生效？将从该日期起重算常备件备库率">确认生效并重算</button></div>
   </form>
   <p class="muted" style="margin:8px 0 0">生效日期可以选过去的日期：该日期之后的快照都会按新名单重算（旧版本保留，可随时回滚）。</p>
   </div>

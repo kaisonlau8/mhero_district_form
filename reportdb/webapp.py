@@ -44,6 +44,8 @@ try:
         SSO_COOKIE_DEFAULT as _SSO_COOKIE_DEFAULT,
         Session as _MHeroSession,
         clear_sso_cookie as _clear_sso_cookie,
+        sign_action_token as _sign_action_token,
+        verify_action_token as _verify_action_token,
         verify_sso_ticket as _verify_sso_ticket,
         verify_sso_token as _verify_sso_token,
     )
@@ -52,6 +54,8 @@ except ImportError:  # pragma: no cover
     _mhero_roles = None
     _MHeroSession = None
     _SSO_COOKIE_DEFAULT = "mh_sso"
+    _sign_action_token = None
+    _verify_action_token = None
     _verify_sso_token = None
     _verify_sso_ticket = None
     _clear_sso_cookie = None
@@ -214,6 +218,20 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             or os.getenv("MHERO_AUTH_SESSION_SECRET")
             or ""
         ).strip()
+
+    def _action_token_secret(conn=None) -> str:
+        secret = _sso_secret()
+        if secret:
+            return secret
+        if conn is not None:
+            try:
+                return str(service.secret_key(conn) or "").strip()
+            except Exception:  # noqa: BLE001
+                pass
+        return ""
+
+    def _public_base_url() -> str:
+        return (os.getenv("MHERO_PUBLIC_BASE_URL") or "https://sso-after-sales.m-hero.com").strip().rstrip("/")
 
     def _sso_cookie_name() -> str:
         return (os.getenv("MHERO_AUTH_SSO_COOKIE_NAME") or _SSO_COOKIE_DEFAULT or "mh_sso").strip()
@@ -845,9 +863,9 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                         max_age=int(service.session_hours() * 3600), path="/")
         return resp
 
-    def page(request, tpl, conn, user, **kw):
+    def page(request, tpl, conn, user, status_code: int = 200, **kw):
         ctx = common(conn, request, None, user, need_snapshot=False, **kw)
-        return _TPL.TemplateResponse(request, tpl, ctx)
+        return _TPL.TemplateResponse(request, tpl, ctx, status_code=status_code)
 
 
     # ------------------------------------------------------------------ helpers
@@ -2405,7 +2423,14 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return _back(target_back, msg=msg)
 
     @app.get("/admin/exemptions/{ex_id}", response_class=HTMLResponse)
-    def admin_exemption_detail(ex_id: int, request: Request, conn=Depends(get_conn), user=Depends(admin_view_required)):
+    def admin_exemption_detail(
+        ex_id: int,
+        request: Request,
+        msg: str = "",
+        err: str = "",
+        conn=Depends(get_conn),
+        user=Depends(admin_view_required),
+    ):
         r = conn.execute("SELECT * FROM exemptions WHERE id=?", (ex_id,)).fetchone()
         if not r:
             raise HTTPException(404)
@@ -2417,8 +2442,221 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             conn=conn,
         )
         log_rows = [mask_exemption_log_row(x) for x in ex_mod.history(conn, ex_id)]
-        return page(request, "admin_exemption_detail.html", conn, user, r=r_dict, log=log_rows,
+        return page(request, "admin_exemption_detail.html", conn, user, r=r_dict, log=log_rows, msg=msg, err=err,
                     status_cn=ex_mod.STATUS_CN, kind_cn=ex_mod.KIND_CN, inds=ex_mod.INDICATORS, **entity_ctx)
+
+    def _render_quick_action_page(
+        request: Request,
+        conn,
+        user,
+        ex_id: int,
+        *,
+        decision: str,
+        token: str,
+        err: str = "",
+        msg: str = "",
+        comment_val: str = "",
+        effective_from_val: str = "",
+        expires_at_val: str = "",
+        status_code: int = 200,
+    ):
+        dec = str(decision or "").strip().lower()
+        r = conn.execute("SELECT * FROM exemptions WHERE id=?", (ex_id,)).fetchone()
+        if not r:
+            return page(
+                request,
+                "exemption_quick_action.html",
+                conn,
+                user,
+                status_code=404,
+                not_found=True,
+                token_valid=False,
+                token_error="",
+                r=None,
+                decision=dec,
+                token=token,
+                err=err,
+                msg=msg,
+                status_cn=ex_mod.STATUS_CN,
+                kind_cn=ex_mod.KIND_CN,
+                inds=ex_mod.INDICATORS,
+                **entity_links_mod.build_template_helpers(request, vins=[], enabled=True, conn=conn),
+            )
+        r_dict = mask_exemption_row(dict(r))
+        entity_ctx = entity_links_mod.build_template_helpers(
+            request,
+            vins=[r_dict.get("vin")],
+            enabled=True,
+            conn=conn,
+        )
+        secret = _action_token_secret(conn)
+        token_valid = False
+        token_error = ""
+        if dec not in ("approve", "reject"):
+            token_error = "不支持的审批动作，请前往审批列表处理。"
+        elif not secret or _verify_action_token is None:
+            token_error = "快速审批服务暂未就绪，请前往审批列表处理。"
+        else:
+            verified = _verify_action_token(
+                secret,
+                str(token or "").strip(),
+                expected_action=f"exemption_{dec}",
+                expected_target=str(ex_id),
+            )
+            if verified is not None:
+                token_valid = True
+            else:
+                token_error = "当前操作链接已失效、与审批单不匹配或已超出有效期（72 小时），请在审批列表中继续处理。"
+        eff_status = status_code if token_valid else 400
+        return page(
+            request,
+            "exemption_quick_action.html",
+            conn,
+            user,
+            status_code=eff_status,
+            not_found=False,
+            token_valid=token_valid,
+            token_error=token_error,
+            r=r_dict,
+            decision=dec,
+            token=token,
+            err=err,
+            msg=msg,
+            comment_val=comment_val,
+            effective_from_val=effective_from_val,
+            expires_at_val=expires_at_val,
+            status_cn=ex_mod.STATUS_CN,
+            kind_cn=ex_mod.KIND_CN,
+            inds=ex_mod.INDICATORS,
+            **entity_ctx,
+        )
+
+    @app.get("/admin/exemptions/{ex_id}/quick-action", response_class=HTMLResponse)
+    @app.get("/admin/exclusions/{ex_id}/quick-action", response_class=HTMLResponse)
+    def admin_exemption_quick_action_get(
+        ex_id: int,
+        request: Request,
+        decision: str = "",
+        token: str = "",
+        conn=Depends(get_conn),
+        user=Depends(admin_required),
+    ):
+        """飞书卡片一键审批落地页（GET 严禁写库，防止链接预加载误审批）。"""
+        return _render_quick_action_page(request, conn, user, ex_id, decision=decision, token=token)
+
+    @app.post("/admin/exemptions/{ex_id}/quick-action", response_class=HTMLResponse)
+    @app.post("/admin/exclusions/{ex_id}/quick-action", response_class=HTMLResponse)
+    def admin_exemption_quick_action_post(
+        ex_id: int,
+        request: Request,
+        decision: str = Form(""),
+        token: str = Form(""),
+        comment: str = Form(""),
+        effective_from: str = Form(""),
+        expires_at: str = Form(""),
+        csrf: str = Form(""),
+        conn=Depends(get_conn),
+        user=Depends(admin_required),
+    ):
+        """飞书卡片一键审批确认提交：双重校验超级管理员登录态 + HMAC-SHA256 签名令牌后落库并回发 HeroClaw 结果卡片。"""
+        check_csrf(user, csrf)
+        dec = str(decision or "").strip().lower()
+        tok = str(token or "").strip()
+        r = conn.execute("SELECT * FROM exemptions WHERE id=?", (ex_id,)).fetchone()
+        if not r:
+            return _render_quick_action_page(request, conn, user, ex_id, decision=dec, token=tok)
+        secret = _action_token_secret(conn)
+        verified = (
+            _verify_action_token(secret, tok, expected_action=f"exemption_{dec}", expected_target=str(ex_id))
+            if (dec in ("approve", "reject") and secret and _verify_action_token is not None)
+            else None
+        )
+        if verified is None:
+            return _render_quick_action_page(
+                request,
+                conn,
+                user,
+                ex_id,
+                decision=dec,
+                token=tok,
+                comment_val=comment,
+                effective_from_val=effective_from,
+                expires_at_val=expires_at,
+                status_code=400,
+            )
+        if r["status"] != "pending":
+            return _render_quick_action_page(
+                request,
+                conn,
+                user,
+                ex_id,
+                decision=dec,
+                token=tok,
+                msg=f"该申请当前状态为「{ex_mod.STATUS_CN.get(r['status'], r['status'])}」，无需重复处理",
+            )
+        clean_comment = comment.strip()
+        if dec == "reject" and not clean_comment:
+            return _render_quick_action_page(
+                request,
+                conn,
+                user,
+                ex_id,
+                decision=dec,
+                token=tok,
+                err="请填写驳回理由",
+                comment_val=comment,
+                effective_from_val=effective_from,
+                expires_at_val=expires_at,
+                status_code=400,
+            )
+        try:
+            res = ex_mod.review(
+                conn,
+                user,
+                [ex_id],
+                dec,
+                clean_comment,
+                effective_from=effective_from.strip(),
+                expires_at=expires_at.strip(),
+            )
+        except ex_mod.ExemptionError as exc:
+            return _render_quick_action_page(
+                request,
+                conn,
+                user,
+                ex_id,
+                decision=dec,
+                token=tok,
+                err=str(exc),
+                comment_val=comment,
+                effective_from_val=effective_from,
+                expires_at_val=expires_at,
+                status_code=400,
+            )
+        word = "批准" if dec == "approve" else "驳回"
+        if not res["changed"]:
+            return _render_quick_action_page(
+                request,
+                conn,
+                user,
+                ex_id,
+                decision=dec,
+                token=tok,
+                err=f"未{word}该申请：状态已变更或存在同类冲突申请",
+                status_code=400,
+            )
+        _dispatch_report_exemption_notify(
+            conn,
+            "exemption_reviewed",
+            res["changed"],
+            actor_name=user.display_name or user.username,
+            decision_label=f"已{word}",
+            review_note=clean_comment,
+        )
+        msg = f"已{word}申请 #{ex_id}"
+        if res["recomputed"]:
+            msg += f"；已重算 {len(res['recomputed'])} 个快照"
+        return _back(f"/admin/exemptions/{ex_id}", msg=msg)
 
     # ------------------------------------------------------------------ 日报导出（取代 Excel 日报）
     @app.get("/export/daily-report.xlsx")
@@ -2873,7 +3111,9 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     )
     try:
         from mhero_auth.heroclaw import (
+            HeroClawClient as _HCClient,
             NotifyConfigStore as _HCNotifyStore,
+            build_card_action_blocks as _hc_build_card_action_blocks,
             dispatch_rule_to_recipients as _hc_dispatch_rule,
             is_heroclaw_enabled as _hc_is_enabled,
             resolve_action_link as _hc_resolve_action_link,
@@ -2890,12 +3130,48 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
         _report_notify_store = _HCNotifyStore("report", _report_rules_path)
     except ImportError:  # pragma: no cover
+        _HCClient = None
+        _hc_build_card_action_blocks = None
         _report_notify_store = None
         _hc_resolve_action_link = None
 
+    class _CardButtonsClient:
+        """为 dispatch_rule_to_recipients 透传结构化 buttons 与多按钮卡片动作区。"""
+
+        def __init__(self, inner, buttons: list[dict[str, str]]):
+            self._inner = inner
+            self._buttons = list(buttons or [])
+
+        @property
+        def enabled(self) -> bool:
+            return bool(self._inner.enabled)
+
+        def send(self, **kwargs):
+            if self._buttons:
+                kwargs["buttons"] = list(self._buttons)
+                card = kwargs.get("card")
+                if isinstance(card, dict) and _hc_build_card_action_blocks is not None:
+                    elems = [
+                        el
+                        for el in (card.get("elements") or [])
+                        if not (isinstance(el, dict) and el.get("tag") == "action")
+                    ]
+                    blocks = _hc_build_card_action_blocks(self._buttons, max_per_row=3)
+                    if elems and isinstance(elems[-1], dict) and str(elems[-1].get("tag") or "").lower() == "note":
+                        idx = len(elems) - 1
+                        for blk in blocks:
+                            elems.insert(idx, blk)
+                            idx += 1
+                    else:
+                        elems.extend(blocks)
+                    kwargs["card"] = {**card, "elements": elems}
+            return self._inner.send(**kwargs)
+
     def _report_action_link(event_type: str = "") -> tuple[str, str]:
-        base = (os.getenv("MHERO_PUBLIC_BASE_URL") or "https://sso-after-sales.m-hero.com").strip().rstrip("/")
-        if event_type.startswith("exemption_"):
+        base = _public_base_url()
+        if event_type == "exemption_reviewed":
+            default_url, default_label = f"{base}/report/exemptions/mine", "查看审批结果"
+        elif event_type.startswith("exemption_"):
             default_url, default_label = f"{base}/report/admin/exemptions", "处理豁免申请"
         else:
             default_url, default_label = f"{base}/report/", "查看区域报表"
@@ -2911,6 +3187,40 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             except Exception:  # noqa: BLE001
                 pass
         return default_url, default_label
+
+    def _build_exemption_card_buttons(conn, trigger_type: str, ex_d: dict[str, Any]) -> list[dict[str, str]]:
+        base = _public_base_url()
+        eid = ex_d.get("id")
+        if trigger_type == "exemption_submitted":
+            btns: list[dict[str, str]] = []
+            secret = _action_token_secret(conn)
+            if eid is not None and secret and _sign_action_token is not None:
+                kind_val = str(ex_d.get("kind") or "exempt")
+                route_seg = "exclusions" if kind_val == "exclude" else "exemptions"
+                tok_approve = _sign_action_token(secret, "exemption_approve", str(eid), extra={"kind": kind_val})
+                tok_reject = _sign_action_token(secret, "exemption_reject", str(eid), extra={"kind": kind_val})
+                btns.append({
+                    "label": "同意",
+                    "url": f"{base}/report/admin/{route_seg}/{eid}/quick-action?decision=approve&token={quote(tok_approve, safe='')}",
+                    "type": "primary",
+                })
+                btns.append({
+                    "label": "驳回",
+                    "url": f"{base}/report/admin/{route_seg}/{eid}/quick-action?decision=reject&token={quote(tok_reject, safe='')}",
+                    "type": "danger",
+                })
+            btns.append({
+                "label": "查看详情",
+                "url": f"{base}/report/admin/exemptions",
+                "type": "default",
+            })
+            return btns
+        if trigger_type == "exemption_reviewed":
+            return [
+                {"label": "查看审批结果", "url": f"{base}/report/exemptions/mine", "type": "primary"},
+                {"label": "查看区域报表", "url": f"{base}/report/", "type": "default"},
+            ]
+        return [{"label": "查看区域报表", "url": f"{base}/report/", "type": "primary"}]
 
     def _can_edit_report_notify(user) -> bool:
         return bool(user and user.role == "admin" and not getattr(user, "preview_admin", ""))
@@ -3084,6 +3394,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     "报表周期": ex_d.get("request_snapshot") or "",
                 }
                 action_url, action_label = _report_action_link(trigger_type)
+                card_buttons = _build_exemption_card_buttons(conn, trigger_type, ex_d)
+                hc_client = _CardButtonsClient(_HCClient("report"), card_buttons) if (_HCClient is not None and card_buttons) else None
                 for rule in active_rules:
                     if trigger_type == "exemption_reviewed" and not _rule_matches_review_result(rule, eff_decision):
                         continue
@@ -3092,6 +3404,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                         rule,
                         context=ctx,
                         recipients=recips,
+                        client=hc_client,
                         origin_url=action_url,
                         action_url=action_url,
                         action_label=action_label,
@@ -3114,6 +3427,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 "指标名称": report_kind,
             }
             action_url, action_label = _report_action_link("report_published")
+            card_buttons = [{"label": "查看区域报表", "url": action_url, "type": "primary"}]
+            hc_client = _CardButtonsClient(_HCClient("report"), card_buttons) if _HCClient is not None else None
             for rule in active_rules:
                 rk = str((rule.get("trigger_params") or {}).get("report_kind") or "").strip()
                 if rk and "日报" in rk and "周报" not in rk and report_kind == "周报":
@@ -3125,6 +3440,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     rule,
                     context=ctx,
                     recipients=recips,
+                    client=hc_client,
                     origin_url=action_url,
                     action_url=action_url,
                     action_label=action_label,

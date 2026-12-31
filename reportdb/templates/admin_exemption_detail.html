@@ -11,6 +11,9 @@
   </div>
 </header>
 
+{% if msg %}<div class="ant-alert ant-alert-success ant-alert-toast-auto"><span class="ant-alert-icon"><svg class="ai" aria-hidden="true"><use href="#i-check-circle"/></svg></span><div class="ant-alert-content">{{ msg }}</div></div>{% endif %}
+{% if err %}<div class="ant-alert ant-alert-error ant-alert-toast-auto"><span class="ant-alert-icon"><svg class="ai" aria-hidden="true"><use href="#i-close-circle"/></svg></span><div class="ant-alert-content">{{ err }}</div></div>{% endif %}
+
 <div class="ant-card">
   <div class="ant-card-head"><h2 class="ant-card-head-title">申请信息</h2></div>
   <div class="ant-card-body">

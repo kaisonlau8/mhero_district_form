@@ -14,8 +14,8 @@
   <div class="ant-page-header-actions"><a class="btn btn-export" href="/admin/exemptions.xlsx?{{ export_qs }}"><svg class="ai" aria-hidden="true"><use href="#i-download"/></svg>导出 Excel</a></div>
 </header>
 
-{% if msg %}<div class="ant-alert ant-alert-success"><span class="ant-alert-icon"><svg class="ai" aria-hidden="true"><use href="#i-check-circle"/></svg></span><div class="ant-alert-content">{{ msg }}</div></div>{% endif %}
-{% if err %}<div class="ant-alert ant-alert-error"><span class="ant-alert-icon"><svg class="ai" aria-hidden="true"><use href="#i-close-circle"/></svg></span><div class="ant-alert-content">{{ err }}</div></div>{% endif %}
+{% if msg %}<div class="ant-alert ant-alert-success ant-alert-toast-auto"><span class="ant-alert-icon"><svg class="ai" aria-hidden="true"><use href="#i-check-circle"/></svg></span><div class="ant-alert-content">{{ msg }}</div></div>{% endif %}
+{% if err %}<div class="ant-alert ant-alert-error ant-alert-toast-auto"><span class="ant-alert-icon"><svg class="ai" aria-hidden="true"><use href="#i-close-circle"/></svg></span><div class="ant-alert-content">{{ err }}</div></div>{% endif %}
 
 <div class="ant-card">
   <div class="ant-card-body">
@@ -34,7 +34,7 @@
   </div>
 </div>
 
-{% if is_admin %}<form method="post" action="/admin/exemptions/review" class="ant-card">{% else %}<div class="ant-card">{% endif %}
+{% if is_admin %}<form id="ex-review-form" method="post" action="/admin/exemptions/review" class="ant-card">{% else %}<div class="ant-card">{% endif %}
   <div class="ant-card-head"><h2 class="ant-card-head-title">申请列表</h2></div>
   <div class="ant-card-body">
   {% if is_admin %}<input type="hidden" name="csrf" value="{{ csrf }}">
@@ -50,11 +50,32 @@
     <div class="ant-filter-item"><label>生效日期（批准用）</label><input class="ant-input" type="date" name="effective_from" title="默认=申请时的快照日"></div>
     <div class="ant-filter-item"><label>到期日期（选填）</label><input class="ant-input" type="date" name="expires_at" title="默认永久"></div>
     <div class="ant-filter-actions">
-      <button class="ant-btn ant-btn-primary" name="action" value="approve" onclick="return confirm('批准选中的申请并重算受影响快照？')"><svg class="ai" aria-hidden="true"><use href="#i-check"/></svg>批准</button>
-      <button class="ant-btn ant-btn-danger" name="action" value="reject"><svg class="ai" aria-hidden="true"><use href="#i-close"/></svg>驳回</button>
-      <button class="ant-btn ant-btn-danger" name="action" value="revoke" onclick="return confirm('撤销已批准的申请并重算受影响快照？')"><svg class="ai" aria-hidden="true"><use href="#i-undo"/></svg>撤销已批准</button>
+      <button class="ant-btn ant-btn-primary" type="submit" name="action" value="approve" data-confirm-title="确认批准" data-confirm-msg="批准选中的申请并重算受影响快照？"><svg class="ai" aria-hidden="true"><use href="#i-check"/></svg>批准</button>
+      <button class="ant-btn ant-btn-danger" type="submit" name="action" value="reject"><svg class="ai" aria-hidden="true"><use href="#i-close"/></svg>驳回</button>
+      <button class="ant-btn ant-btn-danger" type="submit" name="action" value="revoke" data-confirm-title="确认撤销" data-confirm-msg="撤销已批准的申请并重算受影响快照？" data-confirm-danger="1"><svg class="ai" aria-hidden="true"><use href="#i-undo"/></svg>撤销已批准</button>
     </div>
   </div>
   {% endif %}
   </div>
-{% if is_admin %}</form>{% else %}</div>{% endif %}{% endblock %}
+{% if is_admin %}</form>
+<script>
+(function () {
+  var SCROLL_KEY = 'mhero_report_admin_exemptions_scroll';
+  try {
+    var saved = sessionStorage.getItem(SCROLL_KEY);
+    if (saved !== null) {
+      sessionStorage.removeItem(SCROLL_KEY);
+      var y = parseInt(saved, 10);
+      if (!isNaN(y) && y > 0) {
+        requestAnimationFrame(function () { window.scrollTo(0, y); });
+      }
+    }
+  } catch (_) {}
+
+  var form = document.getElementById('ex-review-form');
+  if (!form) return;
+  form.addEventListener('submit', function () {
+    try { sessionStorage.setItem(SCROLL_KEY, String(window.scrollY || 0)); } catch (_) {}
+  });
+})();
+</script>{% else %}</div>{% endif %}{% endblock %}

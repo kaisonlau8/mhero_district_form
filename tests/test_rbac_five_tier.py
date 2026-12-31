@@ -600,9 +600,14 @@ def test_dms_console_five_tier_rbac_and_layout_unification(tmp_path: Path, monke
         assert c.post("/api/v1/sync", json={"dataset": "all"}, headers=hdrs).status_code == 403
         assert c.post("/api/settings", json={"year": 2026, "quarter": 4}, headers=hdrs).status_code == 403
 
-    # 4) admin 全可见并渲染同步与通知入口
+    # 4) admin 全可见：已全面取消手动同步 UI 按钮，保留周期配置、本地导入与通知管理入口
     adm = _client_for("boss", "admin", ga=True)
     adm_html = adm.get("/").get_data(as_text=True)
-    assert 'id="btn-sync-all"' in adm_html
+    assert 'id="btn-sync-all"' not in adm_html
+    assert 'id="btn-run"' not in adm_html
+    assert 'id="btn-skip"' not in adm_html
+    assert "立即同步" not in adm_html
+    assert 'id="btn-save"' in adm_html
+    assert 'id="btn-open-owner-import"' in adm_html
     assert 'href="/notifications"' in adm_html
     assert adm.get("/notifications").status_code == 200

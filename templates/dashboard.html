@@ -19,7 +19,7 @@
       {{ '需重新登录' if keepalive_info.need_login else ('已开启' if keepalive_info.running else '未开启') }}
     </div>
     <div class="label" id="keepalive-detail">
-      {% if keepalive_info.need_login %}请重新完成 DMS 登录{% elif keepalive_info.running and keepalive_info.next_refresh_at_epoch %}下次刷新 {{ keepalive_info.seconds_left }} 秒{% else %}会话保活{% endif %}
+      {% if keepalive_info.need_login %}请重新完成 DMS 登录{% elif keepalive_info.running and keepalive_info.next_refresh_at_epoch %}下次保活检测 {{ keepalive_info.seconds_left }} 秒{% else %}会话保活{% endif %}
     </div>
   </div>
   <div class="stat">
@@ -41,13 +41,9 @@
 </div>
 
 <div class="card">
-  <h2>业务数据目录与同步</h2>
+  <h2>业务数据目录</h2>
   <div class="actions">
     {% if can_edit %}
-    <button class="btn btn-primary" id="btn-sync-all" type="button" onclick="triggerHubSync('all')"><svg class="ai" aria-hidden="true"><use href="#i-reload"/></svg>同步全部业务数据</button>
-    <button class="btn btn-outline" id="btn-sync-owners" type="button" onclick="triggerHubSync('owner_archives')">同步车主与车辆三表</button>
-    <button class="btn btn-outline" id="btn-sync-reminders" type="button" onclick="triggerHubSync('maintenance_reminders')">同步保养提醒任务</button>
-    <button class="btn btn-outline" id="btn-sync-accident" type="button" onclick="triggerHubSync('accident_repair_orders')">同步事故维修工单</button>
     <button class="btn btn-outline" id="btn-open-owner-import" type="button" onclick="openOwnerImportModal()"><svg class="ai" aria-hidden="true"><use href="#i-upload"/></svg>导入本地表格</button>
     {% endif %}
     <a class="btn btn-outline" id="link-stores-archive" href="{{ stores_archive_url }}" target="_blank" rel="noopener" data-ds-link="off">门店档案底表</a>
@@ -57,9 +53,9 @@
       <thead>
         <tr>
           <th data-card-title>业务数据集</th>
-          <th>同步频率</th>
+          <th>自动同步周期</th>
           <th>状态</th>
-          <th>最新更新时间</th>
+          <th>最新自动同步时间</th>
           <th>记录规模</th>
           <th>操作</th>
         </tr>
@@ -79,16 +75,12 @@
             {% if item.record_count is not none %}{{ item.record_count }} 条{% elif item.size_bytes %}{{ (item.size_bytes / 1024)|round(1) }} KB{% else %}—{% endif %}
           </td>
           <td>
-            {% set _can_sync = can_edit and item.syncable %}
-            {% set _has_act = _can_sync or item.has_xlsx or (item.archive_links and item.archive_links|length > 0) %}
-            {% if _can_sync %}
-            <a class="link" href="javascript:void(0)" onclick="triggerHubSync('{{ item.id }}')">立即同步</a>
-            {% endif %}
+            {% set _has_act = item.has_xlsx or (item.archive_links and item.archive_links|length > 0) %}
             {% if item.has_xlsx %}
-            {% if _can_sync %}　{% endif %}<a class="link" href="/api/v1/datasets/{{ item.id }}/xlsx" download>下载表格</a>
+            <a class="link" href="/api/v1/datasets/{{ item.id }}/xlsx" download>下载表格</a>
             {% endif %}
             {% for al in item.archive_links or [] %}
-            {% if _can_sync or item.has_xlsx or not loop.first %}　{% endif %}<a class="link" href="{{ al.url }}" target="_blank" rel="noopener" data-ds-link="off">{{ al.label }}</a>
+            {% if item.has_xlsx or not loop.first %}　{% endif %}<a class="link" href="{{ al.url }}" target="_blank" rel="noopener" data-ds-link="off">{{ al.label }}</a>
             {% endfor %}
             {% if not _has_act %}
             <span class="muted">—</span>
@@ -131,7 +123,7 @@
 {% endif %}
 
 <div class="card">
-  <h2>区域日报参数与生成</h2>
+  <h2>区域日报配置</h2>
   <div class="field">
     <label for="year">年份</label>
     <input class="ant-input" id="year" type="number" value="{{ year }}" min="2020" max="2100" {% if not can_edit %}disabled{% endif %} />
@@ -145,18 +137,13 @@
     </select>
   </div>
   <div class="field">
-    <label>本次推送</label>
-    <label class="check">
-      <input id="notifyFeishu" type="checkbox" {% if notify_feishu %}checked{% endif %} {% if not notify_feishu or not can_edit %}disabled{% endif %} />
-      <span id="notifyFeishuText">{% if notify_feishu %}本次同步推送飞书（遵循「通知管理」{{ notify_summary.sync_completed_mode_label if notify_summary else '规则' }}，全国收件人 {{ notify_summary.national_count if notify_summary else 0 }} 人；取消勾选仅本次跳过）{% else %}日报推送已在「通知管理」中停用，如需推送请先在通知管理中启用{% endif %}</span>
-    </label>
+    <label>推送规则</label>
+    <span class="muted" id="notifyFeishuText" style="flex:1 1 220px;">{% if notify_feishu %}已启用（遵循「通知管理」{{ notify_summary.sync_completed_mode_label if notify_summary else '规则' }}，全国收件人 {{ notify_summary.national_count if notify_summary else 0 }} 人）{% else %}日报推送已在「通知管理」中停用，如需推送请先在通知管理中启用{% endif %}</span>
     {% if can_view_config %}<a class="link" href="/notifications">前往通知管理</a>{% endif %}
   </div>
   <div class="actions">
     {% if can_edit %}
     <button class="btn btn-primary" id="btn-save" type="button" onclick="saveSettings()"><svg class="ai" aria-hidden="true"><use href="#i-save"/></svg>保存周期配置</button>
-    <button class="btn btn-success" id="btn-run" type="button" onclick="runPipeline(false)"><svg class="ai" aria-hidden="true"><use href="#i-play-circle"/></svg>同步并生成日报</button>
-    <button class="btn btn-outline" id="btn-skip" type="button" onclick="runPipeline(true)"><svg class="ai" aria-hidden="true"><use href="#i-reload"/></svg>使用当前数据生成日报</button>
     {% endif %}
     <a class="btn btn-outline" href="/api/report/latest" download id="latestReportLink" {% if not latest_report %}style="display:none"{% endif %}><svg class="ai" aria-hidden="true"><use href="#i-download"/></svg>下载日报</a>
   </div>
@@ -279,29 +266,30 @@ function renderKeepaliveStatus() {
   const secondsLeft = keepaliveNextRefreshEpoch ? Math.max(keepaliveNextRefreshEpoch - nowEpoch, 0) : 0;
   statusEl.textContent = '已开启';
   statusEl.style.color = 'var(--turquoise)';
-  detailEl.textContent = keepaliveNextRefreshEpoch ? ('下次刷新 ' + secondsLeft + ' 秒') : '初始化中';
+  detailEl.textContent = keepaliveNextRefreshEpoch ? ('下次保活检测 ' + secondsLeft + ' 秒') : '初始化中';
 }
 
-let notifyRuleEnabled = {{ 'true' if notify_feishu else 'false' }};
-let notifyUserToggled = false;
+function showToast(type, text) {
+  if (window.MheroFeedback && typeof window.MheroFeedback.toast === 'function') {
+    window.MheroFeedback.toast(type, text);
+  } else if (window.AntFeedback && AntFeedback.message && AntFeedback.message[type]) {
+    AntFeedback.message[type](text);
+  }
+}
 
-document.getElementById('notifyFeishu').addEventListener('change', () => {
-  notifyUserToggled = true;
-});
+function showNotice(type, title, description) {
+  if (window.MheroFeedback && typeof window.MheroFeedback.notification === 'function') {
+    window.MheroFeedback.notification(type, { title, description });
+  } else if (window.AntFeedback && AntFeedback.notification && AntFeedback.notification[type]) {
+    AntFeedback.notification[type]({ title, description });
+  }
+}
 
 function currentPeriodPayload(extra) {
   const payload = {
     year: Number(document.getElementById('year').value),
     quarter: Number(document.getElementById('quarter').value),
   };
-  return Object.assign(payload, extra || {});
-}
-
-function currentSettingsPayload(extra) {
-  const chk = document.getElementById('notifyFeishu');
-  const payload = currentPeriodPayload({
-    notify_feishu: !!(notifyRuleEnabled && chk && chk.checked),
-  });
   return Object.assign(payload, extra || {});
 }
 
@@ -331,9 +319,6 @@ function renderCatalog(items) {
       ? (item.record_count + ' 条')
       : (item.size_bytes ? formatBytes(item.size_bytes) : '—');
     const actions = [];
-    if (canEditConsole && item.syncable) {
-      actions.push(`<a class="link" href="javascript:void(0)" onclick="triggerHubSync('${escapeHtml(item.id)}')">立即同步</a>`);
-    }
     if (item.has_xlsx) {
       actions.push(`<a class="link" href="/api/v1/datasets/${encodeURIComponent(item.id)}/xlsx" download>下载表格</a>`);
     }
@@ -354,13 +339,6 @@ function renderCatalog(items) {
       <td>${actionHtml}</td>
     </tr>`;
   }).join('');
-}
-
-function setRunning(running) {
-  ['btn-run', 'btn-skip', 'btn-sync-all', 'btn-sync-owners', 'btn-sync-reminders', 'btn-sync-accident'].forEach((id) => {
-    const btn = document.getElementById(id);
-    if (btn) btn.disabled = running;
-  });
 }
 
 function openOwnerImportModal() {
@@ -393,7 +371,7 @@ async function submitOwnerImport() {
   if (f2 && f2.files && f2.files[0]) { fd.append('customer_info', f2.files[0]); count++; }
   if (f3 && f3.files && f3.files[0]) { fd.append('customer_vehicles', f3.files[0]); count++; }
   if (!count) {
-    AntFeedback.message.warning('请至少选择一份 .xlsx 文件');
+    showToast('warning', '请至少选择一份 .xlsx 文件');
     return;
   }
   const btn = document.getElementById('btn-submit-owner-import');
@@ -402,10 +380,10 @@ async function submitOwnerImport() {
     const r = await fetch('/api/v1/owners/import', { method: 'POST', body: fd });
     const d = await r.json();
     if (!r.ok || d.ok === false) {
-      AntFeedback.notification.error({ title: '导入失败', description: d.message || d.error || '请检查文件格式' });
+      showNotice('error', '导入失败', d.message || d.error || '请检查文件格式');
       return;
     }
-    AntFeedback.message.success(d.message || '导入成功');
+    showToast('success', d.message || '导入成功');
     if (f1) f1.value = '';
     if (f2) f2.value = '';
     if (f3) f3.value = '';
@@ -457,8 +435,6 @@ async function refresh() {
 
   const ns = d.notify_summary || {};
   const notifyOn = ns.sync_completed_enabled !== undefined ? !!ns.sync_completed_enabled : !!settings.notify_feishu;
-  const ruleChanged = notifyOn !== notifyRuleEnabled;
-  notifyRuleEnabled = notifyOn;
   document.getElementById('notify-status').textContent = notifyOn ? '开启' : '关闭';
   document.getElementById('notify-status').style.color = notifyOn ? 'var(--turquoise)' : 'var(--gray)';
   const notifyDetail = document.getElementById('notify-detail');
@@ -471,22 +447,12 @@ async function refresh() {
     {% endif %}
   }
 
-  const chk = document.getElementById('notifyFeishu');
   const chkText = document.getElementById('notifyFeishuText');
-  if (chk) {
-    chk.disabled = !notifyOn || !canEditConsole;
-    if (!notifyOn) {
-      chk.checked = false;
-      notifyUserToggled = false;
-    } else if (ruleChanged || !notifyUserToggled) {
-      chk.checked = true;
-    }
-  }
   if (chkText) {
     const natCnt = ns.national_count != null ? ns.national_count : 0;
     const modeLbl = ns.sync_completed_mode_label || '规则';
     chkText.textContent = notifyOn
-      ? `本次同步推送飞书（遵循「通知管理」${modeLbl}，全国收件人 ${natCnt} 人；取消勾选仅本次跳过）`
+      ? `已启用（遵循「通知管理」${modeLbl}，全国收件人 ${natCnt} 人）`
       : '日报推送已在「通知管理」中停用，如需推送请先在通知管理中启用';
   }
   const active = document.activeElement && document.activeElement.id;
@@ -511,7 +477,6 @@ async function refresh() {
     (latest ? `　最新日报：<code>${escapeHtml(latest)}</code>` : '');
 
   document.getElementById('log').textContent = d.latest_summary || '暂无执行记录';
-  setRunning(running);
   if (document.getElementById('templateInfo')) renderTemplate(d.template);
 
   (function renderSessionMonitor(m) {
@@ -539,22 +504,6 @@ async function refresh() {
   })(d.session_monitor || {});
 }
 
-async function triggerHubSync(dataset) {
-  const payload = currentSettingsPayload({ dataset: dataset, wait: false });
-  const r = await fetch('/api/v1/sync', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  const d = await r.json();
-  if (!r.ok || d.ok === false) {
-    AntFeedback.notification.error({ title: '未能启动同步', description: d.message || d.error || '请稍后重试' });
-  } else {
-    AntFeedback.message.success(d.message || '已开始同步');
-  }
-  refresh();
-}
-
 async function launchBrowser() {
   const browser = document.getElementById('browser-select').value;
   const r = await fetch('/api/browser/launch', {
@@ -564,18 +513,31 @@ async function launchBrowser() {
   });
   const d = await r.json();
   if (!r.ok || !d.launched) {
-    AntFeedback.notification.error({ title: '启动失败', description: d.error || '请稍后重试' });
+    showNotice('error', '启动失败', d.error || '请稍后重试');
     return;
   }
-  AntFeedback.message.success(d.message || '登录会话已启动');
+  showToast('success', d.message || '登录会话已启动');
   setTimeout(() => location.reload(), 600);
 }
 
 async function disconnectBrowser() {
-  if (!confirm('确认断开当前 DMS 登录会话？断开后需重新登录才能执行数据同步。')) return;
+  let ok = false;
+  if (window.MheroFeedback && typeof window.MheroFeedback.confirm === 'function') {
+    ok = await window.MheroFeedback.confirm({
+      title: '断开登录会话',
+      content: '确认断开当前 DMS 登录会话？断开后需重新登录才能执行数据同步。',
+      type: 'warning',
+      danger: true,
+      okText: '确认断开',
+      cancelText: '取消',
+    });
+  } else {
+    ok = confirm('确认断开当前 DMS 登录会话？断开后需重新登录才能执行数据同步。');
+  }
+  if (!ok) return;
   const r = await fetch('/api/browser/disconnect', { method: 'POST' });
   if (r.ok) {
-    AntFeedback.message.success('已断开登录会话');
+    showToast('success', '已断开登录会话');
     setTimeout(() => location.reload(), 500);
   }
 }
@@ -587,30 +549,14 @@ async function saveSettings() {
     body: JSON.stringify(currentPeriodPayload()),
   });
   const d = await r.json();
-  AntFeedback.message[d.error ? 'error' : 'success'](d.message || d.error || '已保存');
-  refresh();
-}
-
-async function runPipeline(skipCrawl) {
-  const payload = currentSettingsPayload({
-    skip_crawl: !!skipCrawl,
-    save_settings: true,
-  });
-  const r = await fetch('/api/pipeline/run', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  const d = await r.json();
-  if (d.error) AntFeedback.notification.error({ title: '运行失败', description: d.error });
-  else AntFeedback.message.success(skipCrawl ? '已开始重新生成日报' : '已开始同步并生成日报');
+  showToast(d.error ? 'error' : 'success', d.message || d.error || '已保存');
   refresh();
 }
 
 async function uploadTemplate() {
   const input = document.getElementById('templateFile');
   if (!input || !input.files || !input.files[0]) {
-    AntFeedback.message.warning('请先选择 .xlsx 模板文件');
+    showToast('warning', '请先选择 .xlsx 模板文件');
     return;
   }
   const fd = new FormData();
@@ -618,10 +564,10 @@ async function uploadTemplate() {
   const r = await fetch('/api/template', { method: 'POST', body: fd });
   const d = await r.json();
   if (!r.ok) {
-    AntFeedback.notification.error({ title: '上传失败', description: d.error || '上传失败' });
+    showNotice('error', '上传失败', d.error || '上传失败');
     return;
   }
-  AntFeedback.message.success(d.message || '已更新标准模板');
+  showToast('success', d.message || '已更新标准模板');
   input.value = '';
   refresh();
 }

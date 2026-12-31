@@ -150,14 +150,15 @@ def send_text_message(
     title: str = "",
     action_url: str = "",
     action_label: str = "",
+    buttons: list[dict[str, str]] | None = None,
     event_type: str = "",
 ) -> dict:
     final_text = text
     if action_url:
         if ensure_text_action_link is not None:
-            final_text = ensure_text_action_link(text, action_url, action_label or "进入 DMS 数据同步控制台")
+            final_text = ensure_text_action_link(text, action_url, action_label or "查看同步状态")
         elif action_url not in final_text:
-            lbl = action_label or "进入 DMS 数据同步控制台"
+            lbl = action_label or "查看同步状态"
             final_text = f"{final_text}\n{lbl}：{action_url}".strip()
     if HeroClawClient is not None and is_heroclaw_enabled():
         res = HeroClawClient("district").send_text(
@@ -169,6 +170,7 @@ def send_text_message(
             event_type=event_type,
             action_url=action_url,
             action_label=action_label,
+            buttons=buttons,
             title=title,
             recipient_name=recipient_name,
             recipient_role=recipient_role,
@@ -203,27 +205,31 @@ def send_card_message(
     title: str = "",
     action_url: str = "",
     action_label: str = "",
+    buttons: list[dict[str, str]] | None = None,
     event_type: str = "",
 ) -> dict:
     final_card = card
-    if action_url and isinstance(card, dict):
-        lbl = action_label or "进入 DMS 数据同步控制台"
+    if (action_url or buttons) and isinstance(card, dict):
+        lbl = action_label or "查看同步状态"
         if ensure_card_action_button is not None:
-            final_card = ensure_card_action_button(card, action_url, lbl)
+            final_card = ensure_card_action_button(card, action_url, lbl, buttons=buttons)
         else:
             final_card = json.loads(json.dumps(card, ensure_ascii=False))
             elements = list(final_card.get("elements") or [])
             if not any(isinstance(el, dict) and el.get("tag") == "action" and el.get("actions") for el in elements):
+                btn_items = buttons or [{"label": lbl, "url": action_url, "type": "primary"}]
                 elements.append(
                     {
                         "tag": "action",
                         "actions": [
                             {
                                 "tag": "button",
-                                "text": {"tag": "plain_text", "content": lbl},
-                                "type": "primary",
-                                "url": action_url,
+                                "text": {"tag": "plain_text", "content": b["label"]},
+                                "type": b.get("type") or "primary",
+                                "url": b["url"],
+                                "multi_url": {"url": b["url"], "pc_url": b["url"], "android_url": b["url"], "ios_url": b["url"]},
                             }
+                            for b in btn_items
                         ],
                     }
                 )
@@ -238,6 +244,7 @@ def send_card_message(
             event_type=event_type,
             action_url=action_url,
             action_label=action_label,
+            buttons=buttons,
             title=title,
             recipient_name=recipient_name,
             recipient_role=recipient_role,

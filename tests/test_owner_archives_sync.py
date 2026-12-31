@@ -548,7 +548,7 @@ def test_web_import_endpoint_cli_import_schedule_weekday_and_dashboard_copy(tmp_
     )
     html = client.get("/").get_data(as_text=True)
     visible = html.split("<body", 1)[1].split("<script>", 1)[0]
-    for required in ("车辆档案", "客户信息", "客户车辆关系", "每周一 03:30", "同步车主与车辆三表", "导入本地表格"):
+    for required in ("车辆档案", "客户信息", "客户车辆关系", "每周一 03:30", "自动同步周期", "导入本地表格"):
         assert required in visible
-    for forbidden in ("Playwright", "Chromium", "爬虫", "爬取", "JSON", "SQLite", "▼", "▾", "数据中台", "cron", "slug"):
+    for forbidden in ("Playwright", "Chromium", "爬虫", "爬取", "JSON", "SQLite", "▼", "▾", "数据中台", "cron", "slug", "同步车主与车辆三表", "立即同步"):
         assert forbidden not in visible

@@ -948,7 +948,11 @@ def render_national_recipients_widget(
     return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
   }}
   function toast(kind, msg) {{
-    if (window.AntFeedback && AntFeedback.message && AntFeedback.message[kind]) AntFeedback.message[kind](msg);
+    if (window.MheroFeedback && typeof window.MheroFeedback.toast === 'function') {{
+      window.MheroFeedback.toast(kind, msg);
+    }} else if (window.AntFeedback && AntFeedback.message && AntFeedback.message[kind]) {{
+      AntFeedback.message[kind](msg);
+    }}
   }}
   function syncScrollLock() {{
     if (window.MheroModalLock && window.MheroModalLock.sync) {{

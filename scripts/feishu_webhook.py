@@ -21,6 +21,7 @@ try:
         DELIVERY_MODE_LABELS as _HC_MODE_LABELS,
         HeroClawClient,
         NotifyConfigStore,
+        build_card_action_blocks,
         build_simple_feishu_card,
         ensure_card_action_button,
         ensure_text_action_link,
@@ -38,6 +39,7 @@ except ImportError:  # pragma: no cover
     }
     HeroClawClient = None  # type: ignore[assignment]
     NotifyConfigStore = None  # type: ignore[assignment]
+    build_card_action_blocks = None  # type: ignore[assignment]
     build_simple_feishu_card = None  # type: ignore[assignment]
     ensure_card_action_button = None  # type: ignore[assignment]
     ensure_text_action_link = None  # type: ignore[assignment]
@@ -127,7 +129,7 @@ PUBLIC_BASE = (os.getenv("PUBLIC_BASE_URL") or "").strip().rstrip("/") or (
 def _dms_action_link(event_type: str = "", *, action_url: str = "", action_label: str = "") -> tuple[str, str]:
     base = (os.getenv("MHERO_PUBLIC_BASE_URL") or "https://sso-after-sales.m-hero.com").strip().rstrip("/")
     default_url = f"{base}/dms/"
-    default_label = "进入 DMS 数据同步控制台"
+    default_label = "查看同步状态"
     if action_url and action_label:
         return action_url, action_label
     if resolve_action_link is not None:
@@ -144,6 +146,57 @@ def _dms_action_link(event_type: str = "", *, action_url: str = "", action_label
     return action_url or default_url, action_label or default_label
 
 
+def _build_dms_buttons(
+    result: dict[str, Any] | None = None,
+    *,
+    dms_url: str = "",
+    dms_label: str = "查看同步状态",
+) -> list[dict[str, str]]:
+    base = (os.getenv("MHERO_PUBLIC_BASE_URL") or "https://sso-after-sales.m-hero.com").strip().rstrip("/")
+    eff_dms_url = dms_url or f"{base}/dms/"
+    eff_dms_label = dms_label or "查看同步状态"
+    btns: list[dict[str, str]] = [
+        {"label": eff_dms_label, "url": eff_dms_url, "type": "primary"},
+    ]
+    if isinstance(result, dict) and str(result.get("status") or "") == "ok":
+        env_pub = (os.getenv("PUBLIC_BASE_URL") or "").strip().rstrip("/")
+        dl_base = env_pub if (env_pub and "127.0.0.1" not in env_pub and "localhost" not in env_pub) else eff_dms_url.rstrip("/")
+        btns.append({"label": "查看区域报表", "url": f"{base}/report/", "type": "default"})
+        btns.append({"label": "下载报表", "url": f"{dl_base}/api/report/latest", "type": "default"})
+    return btns
+
+
+def _ensure_card_has_button(
+    card: dict[str, Any],
+    action_url: str,
+    action_label: str,
+    *,
+    buttons: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    if not isinstance(card, dict) or (not action_url and not buttons):
+        return card
+    if ensure_card_action_button is not None:
+        return ensure_card_action_button(card, action_url, action_label, buttons=buttons)
+    out = json.loads(json.dumps(card, ensure_ascii=False))
+    elements = list(out.get("elements") or [])
+    has_action = any(isinstance(el, dict) and el.get("tag") == "action" and el.get("actions") for el in elements)
+    if not has_action:
+        btn_items = buttons or [{"label": action_label, "url": action_url, "type": "primary"}]
+        actions = [
+            {
+                "tag": "button",
+                "text": {"tag": "plain_text", "content": b["label"]},
+                "type": b.get("type") or "primary",
+                "url": b["url"],
+                "multi_url": {"url": b["url"], "pc_url": b["url"], "android_url": b["url"], "ios_url": b["url"]},
+            }
+            for b in btn_items
+        ]
+        elements.append({"tag": "action", "actions": actions})
+        out["elements"] = elements
+    return out
+
+
 def _append_link_to_text(text: str, action_url: str, action_label: str) -> str:
     if not action_url:
         return text
@@ -152,32 +205,6 @@ def _append_link_to_text(text: str, action_url: str, action_label: str) -> str:
     if action_url in (text or ""):
         return text
     return f"{(text or '').rstrip()}\n{action_label}：{action_url}".strip()
-
-
-def _ensure_card_has_button(card: dict[str, Any], action_url: str, action_label: str) -> dict[str, Any]:
-    if not isinstance(card, dict) or not action_url:
-        return card
-    if ensure_card_action_button is not None:
-        return ensure_card_action_button(card, action_url, action_label)
-    out = json.loads(json.dumps(card, ensure_ascii=False))
-    elements = list(out.get("elements") or [])
-    has_action = any(isinstance(el, dict) and el.get("tag") == "action" and el.get("actions") for el in elements)
-    if not has_action:
-        elements.append(
-            {
-                "tag": "action",
-                "actions": [
-                    {
-                        "tag": "button",
-                        "text": {"tag": "plain_text", "content": action_label},
-                        "type": "primary",
-                        "url": action_url,
-                    }
-                ],
-            }
-        )
-        out["elements"] = elements
-    return out
 
 
 def webhook_url() -> str:
@@ -195,16 +222,18 @@ def post_webhook(
     biz_key: str = "",
     action_url: str = "",
     action_label: str = "",
+    buttons: list[dict[str, str]] | None = None,
     event_type: str = "",
 ) -> dict[str, Any]:
     url = (override_url or webhook_url()).strip()
     if not url:
         return {"ok": False, "error": "FEISHU_WEBHOOK_URL empty"}
     eff_url, eff_label = _dms_action_link(event_type, action_url=action_url, action_label=action_label)
+    eff_buttons = list(buttons) if buttons else [{"label": eff_label, "url": eff_url, "type": "primary"}]
     send_payload = json.loads(json.dumps(payload, ensure_ascii=False))
     if isinstance(send_payload, dict):
         if send_payload.get("msg_type") == "interactive" and isinstance(send_payload.get("card"), dict):
-            send_payload["card"] = _ensure_card_has_button(send_payload["card"], eff_url, eff_label)
+            send_payload["card"] = _ensure_card_has_button(send_payload["card"], eff_url, eff_label, buttons=eff_buttons)
         elif send_payload.get("msg_type") == "text" and isinstance(send_payload.get("content"), dict):
             send_payload["content"]["text"] = _append_link_to_text(
                 str(send_payload["content"].get("text") or ""), eff_url, eff_label
@@ -219,6 +248,7 @@ def post_webhook(
                 event_type=event_type,
                 action_url=eff_url,
                 action_label=eff_label,
+                buttons=eff_buttons,
                 title=title,
                 biz_key=biz_key,
             )
@@ -266,9 +296,7 @@ def build_pipeline_card(result: dict[str, Any]) -> dict[str, Any]:
     title = "区域报表已生成" if ok else "区域报表同步异常"
     template = "green" if ok else "red"
     dms_url, dms_label = _dms_action_link("sync_completed" if ok else "sync_failed")
-    env_pub = (os.getenv("PUBLIC_BASE_URL") or "").strip().rstrip("/")
-    dl_base = env_pub if (env_pub and "127.0.0.1" not in env_pub and "localhost" not in env_pub) else dms_url.rstrip("/")
-    download_url = f"{dl_base}/api/report/latest"
+    btn_specs = _build_dms_buttons(result, dms_url=dms_url, dms_label=dms_label)
 
     lines = [
         f"**周期**：{year} Q{quarter}",
@@ -281,23 +309,24 @@ def build_pipeline_card(result: dict[str, Any]) -> dict[str, Any]:
         lines.append(f"**文件**：{report_name}")
     if error:
         lines.append(f"**原因**：{error[:400]}")
-    actions: list[dict[str, Any]] = [
-        {
-            "tag": "button",
-            "text": {"tag": "plain_text", "content": dms_label},
-            "type": "primary",
-            "url": dms_url,
-        }
-    ]
-    if ok:
-        actions.append(
+    if build_card_action_blocks is not None:
+        action_blocks = build_card_action_blocks(btn_specs, max_per_row=3)
+    else:
+        action_blocks = [
             {
-                "tag": "button",
-                "text": {"tag": "plain_text", "content": "下载报表"},
-                "type": "default",
-                "url": download_url,
+                "tag": "action",
+                "actions": [
+                    {
+                        "tag": "button",
+                        "text": {"tag": "plain_text", "content": b["label"]},
+                        "type": b["type"],
+                        "url": b["url"],
+                        "multi_url": {"url": b["url"], "pc_url": b["url"], "android_url": b["url"], "ios_url": b["url"]},
+                    }
+                    for b in btn_specs
+                ],
             }
-        )
+        ]
     elements: list[dict[str, Any]] = [
         {
             "tag": "div",
@@ -306,15 +335,17 @@ def build_pipeline_card(result: dict[str, Any]) -> dict[str, Any]:
                 "content": "\n".join(lines),
             },
         },
+        *action_blocks,
         {
-            "tag": "action",
-            "actions": actions,
+            "tag": "note",
+            "elements": [{"tag": "plain_text", "content": "猛士售后智能管理 · DMS 数据同步控制台"}],
         },
     ]
 
     return {
         "msg_type": "interactive",
         "card": {
+            "config": {"wide_screen_mode": True},
             "header": {
                 "template": template,
                 "title": {"tag": "plain_text", "content": title},
@@ -382,6 +413,7 @@ def notify_national_im(
     attach_report: bool = True,
     action_url: str = "",
     action_label: str = "",
+    buttons: list[dict[str, str]] | None = None,
     event_type: str = "",
 ) -> dict[str, Any]:
     """向全国收件人及规则额外指定接收人私聊发送通知，成功时附带日报 Excel。"""
@@ -391,10 +423,12 @@ def notify_national_im(
     if not people:
         return {"ok": True, "skipped": "no_recipients"}
     eff_url, eff_label = _dms_action_link(event_type, action_url=action_url, action_label=action_label)
+    eff_buttons = list(buttons) if buttons else _build_dms_buttons(result, dms_url=eff_url, dms_label=eff_label)
     use_card = _ensure_card_has_button(
         card if card is not None else build_pipeline_card(result)["card"],
         eff_url,
         eff_label,
+        buttons=eff_buttons,
     )
     use_text = _append_link_to_text(text or (f"{title}\n" if title else ""), eff_url, eff_label)
     report = str(result.get("report") or "")
@@ -428,6 +462,7 @@ def notify_national_im(
                     title=title,
                     action_url=eff_url,
                     action_label=eff_label,
+                    buttons=eff_buttons,
                     event_type=event_type,
                 )
             else:
@@ -442,6 +477,7 @@ def notify_national_im(
                     title=title,
                     action_url=eff_url,
                     action_label=eff_label,
+                    buttons=eff_buttons,
                     event_type=event_type,
                 )
             if open_id and report_path and report_path.is_file():
@@ -608,8 +644,10 @@ def _dispatch_district_rule(
     event_type: str = "",
     action_url: str = "",
     action_label: str = "",
+    buttons: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     eff_url, eff_label = _dms_action_link(event_type, action_url=action_url, action_label=action_label)
+    eff_buttons = list(buttons) if buttons else _build_dms_buttons(result, dms_url=eff_url, dms_label=eff_label)
     payload = json.loads(json.dumps(default_payload, ensure_ascii=False))
     do_notify = True
     do_todo = False
@@ -651,7 +689,7 @@ def _dispatch_district_rule(
                 payload["card"]["elements"][0]["text"]["content"] = r_body
 
     if isinstance(payload.get("card"), dict):
-        payload["card"] = _ensure_card_has_button(payload["card"], eff_url, eff_label)
+        payload["card"] = _ensure_card_has_button(payload["card"], eff_url, eff_label, buttons=eff_buttons)
 
     plain_text = _append_link_to_text(f"{r_title}\n{r_body}".strip(), eff_url, eff_label)
     webhook_payload = (
@@ -671,6 +709,7 @@ def _dispatch_district_rule(
             biz_key=biz_key,
             action_url=eff_url,
             action_label=eff_label,
+            buttons=eff_buttons,
             event_type=event_type,
         )
         if resp.get("ok"):
@@ -695,6 +734,7 @@ def _dispatch_district_rule(
                 attach_report=attach_report,
                 action_url=eff_url,
                 action_label=eff_label,
+                buttons=eff_buttons,
                 event_type=event_type,
             )
         except Exception as exc:
@@ -738,6 +778,7 @@ def notify_pipeline_result(result: dict[str, Any], *, store=None) -> dict[str, A
 
     default_payload = build_pipeline_card(result)
     dms_url, dms_label = _dms_action_link(trig)
+    dms_buttons = _build_dms_buttons(result, dms_url=dms_url, dms_label=dms_label)
     ctx = {
         "周期": f"{result.get('year', '')} Q{result.get('quarter', '')}".strip(),
         "同步状态": "已完成" if ok_status else str(result.get("status") or "异常"),
@@ -760,6 +801,7 @@ def notify_pipeline_result(result: dict[str, Any], *, store=None) -> dict[str, A
             event_type=trig,
             action_url=dms_url,
             action_label=dms_label,
+            buttons=dms_buttons,
         )
         for rule in active_rules
     ]
@@ -803,6 +845,7 @@ def notify_dms_session_alert(
 
     status_label = f"登录会话异常（{stage}）" if stage else "登录会话异常"
     dms_url, dms_label = _dms_action_link("sync_failed")
+    dms_buttons = [{"label": dms_label, "url": dms_url, "type": "primary"}]
     ctx = {
         "周期": period or beijing_strftime("%Y-%m-%d"),
         "同步状态": status_label,
@@ -816,16 +859,22 @@ def notify_dms_session_alert(
         "msg_type": "interactive",
         "card": _ensure_card_has_button(
             {
+                "config": {"wide_screen_mode": True},
                 "header": {
                     "template": "red",
                     "title": {"tag": "plain_text", "content": "DMS 登录会话异常告警"},
                 },
                 "elements": [
                     {"tag": "div", "text": {"tag": "lark_md", "content": ctx["异常原因"]}},
+                    {
+                        "tag": "note",
+                        "elements": [{"tag": "plain_text", "content": "猛士售后智能管理 · DMS 数据同步控制台"}],
+                    },
                 ],
             },
             dms_url,
             dms_label,
+            buttons=dms_buttons,
         ),
     }
     synthetic_result = {
@@ -849,6 +898,7 @@ def notify_dms_session_alert(
             event_type="sync_failed",
             action_url=dms_url,
             action_label=dms_label,
+            buttons=dms_buttons,
         )
         for rule in active_rules
     ]

@@ -6,7 +6,7 @@
   </div>
   <div class="ant-page-header-actions"><a class="ant-btn" href="../weekly?{% if week %}week={{ week|urlencode }}&amp;{% endif %}tab={{ tab }}"><svg class="ai" aria-hidden="true"><use href="#i-arrow-left"/></svg>返回周报</a></div>
 </header>
-{% if err %}<div class="ant-alert ant-alert-error"><div class="ant-alert-content">{{ err }}</div></div>{% endif %}
+{% if err %}<div class="ant-alert ant-alert-error ant-alert-toast-auto"><div class="ant-alert-content">{{ err }}</div></div>{% endif %}
 <div class="ant-card">
   <div class="ant-card-head"><h2 class="ant-card-head-title">经营报表（收款 · 日报）</h2></div>
   <div class="ant-card-body">

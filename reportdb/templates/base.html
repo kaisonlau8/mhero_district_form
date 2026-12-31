@@ -275,7 +275,7 @@
         <div class="dd ant-dropdown" role="menu"><a href="/exemptions/new" class="{{ 'cur' if P=='/exemptions/new' }}">申请修正结果</a><a href="/exclusions/new" class="{{ 'cur' if P=='/exclusions/new' }}">申请剔除</a><a href="/exemptions/mine" class="{{ 'cur' if P=='/exemptions/mine' }}">我的申请</a></div></div>{% elif is_store %}<div class="mi {{ 'on' if P.startswith('/exemptions') }}"><a href="/exemptions/mine">本店申请</a></div>{% endif %}
       {% if can_view_admin %}<div class="mi {{ 'on' if P.startswith('/admin') or P.startswith('/settings') }}"><button type="button" aria-haspopup="true" aria-expanded="false"><svg class="ai dd-caret" aria-hidden="true"><use href="#i-caret-down"/></svg>管理{% if pending_exemptions %}<span class="badge-n">{{ pending_exemptions }}</span>{% endif %}</button>
         <div class="dd ant-dropdown" role="menu">
-          <a href="/admin/exemptions" class="{{ 'cur' if P.startswith('/admin/exemptions') }}">修正结果 / 剔除审批{% if pending_exemptions %}<span class="badge-n">{{ pending_exemptions }}</span>{% endif %}</a>
+          <a href="/admin/exemptions" class="{{ 'cur' if P.startswith('/admin/exemptions') or P.startswith('/admin/exclusions') }}">修正结果 / 剔除审批{% if pending_exemptions %}<span class="badge-n">{{ pending_exemptions }}</span>{% endif %}</a>
           {% if is_global_admin %}<a href="{{ hub_accounts_url }}" id="hub-accounts-link">权限管理中心</a>{% endif %}<hr>
           <a href="/settings/spare-parts" class="{{ 'cur' if P.startswith('/settings/spare') }}">备件名单设置</a>
           <a href="/settings/exclusion-rules" class="{{ 'cur' if P.startswith('/settings/excl') }}">剔除规则</a></div></div>{% endif %}
@@ -339,8 +339,8 @@
   {% if user and user.preview_admin %}<div id="preview-banner">
     <span><svg class="ai" aria-hidden="true"><use href="#i-eye"/></svg>只读预览：你（{{ person_name(user.preview_admin) }}）正在以督导「{{ person_name(user.display_name, user.username) }}」的身份查看，所有提交已禁用。</span>
     <form method="post" action="/admin/preview/exit"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn btn-sm" id="preview-exit">退出预览</button></form></div>{% endif %}
-  {% set parent_url = '/admin/exemptions' if P.startswith('/admin/exemptions/') else '/settings/spare-parts' if P.startswith('/settings/spare-parts/') else '/stores' if P.startswith('/stores/') else '/' %}
-  {% set parent_label = '审批列表' if P.startswith('/admin/exemptions/') else '备件名单设置' if P.startswith('/settings/spare-parts/') else '门店指标' if P.startswith('/stores/') else '首页' %}
+  {% set parent_url = '/admin/exemptions' if (P.startswith('/admin/exemptions/') or P.startswith('/admin/exclusions/')) else '/settings/spare-parts' if P.startswith('/settings/spare-parts/') else '/stores' if P.startswith('/stores/') else '/' %}
+  {% set parent_label = '审批列表' if (P.startswith('/admin/exemptions/') or P.startswith('/admin/exclusions/')) else '备件名单设置' if P.startswith('/settings/spare-parts/') else '门店指标' if P.startswith('/stores/') else '首页' %}
   <div class="{% block container_class %}container{% endblock %}"{% if P not in ['/', '/login'] %} data-ds-back="{{ parent_url }}{% if date %}?date={{ date }}{% endif %}" data-ds-back-label="{{ parent_label }}"{% endif %}>
     {% if user and user.role == 'readonly_admin' and (P.startswith('/admin') or P.startswith('/settings')) %}<div class="ant-alert ant-alert-info" id="readonly-banner"><span class="ant-alert-icon"><svg class="ai" aria-hidden="true"><use href="#i-info-circle"/></svg></span><div class="ant-alert-content">你是只读管理员：可以查看全部管理页和导出，不能审批、修改设置或管理账号。</div></div>{% endif %}
     {% block body %}{% endblock %}
@@ -377,6 +377,35 @@ document.querySelectorAll('table.sortable').forEach(function(t){
 <script>{{ ds_cards|safe }}</script>
 {# 交互反馈：Button loading / 页面 Spin / 上传进度 / message 轻提示 #}
 <script id="antd-feedback">{{ ds_feedback|safe }}</script>
+<script>
+document.addEventListener('click', function (e) {
+  var btn = e.target && e.target.closest ? e.target.closest('button[data-confirm-msg]') : null;
+  if (!btn || btn.disabled) return;
+  if (btn.getAttribute('data-confirmed') === '1') {
+    btn.removeAttribute('data-confirmed');
+    return;
+  }
+  var form = btn.form || (btn.closest ? btn.closest('form') : null);
+  if (form && typeof form.reportValidity === 'function' && !form.reportValidity()) {
+    e.preventDefault();
+    return;
+  }
+  if (!window.MheroFeedback || typeof window.MheroFeedback.confirm !== 'function') return;
+  e.preventDefault();
+  window.MheroFeedback.confirm({
+    title: btn.getAttribute('data-confirm-title') || '确认操作',
+    content: btn.getAttribute('data-confirm-msg') || '',
+    type: btn.getAttribute('data-confirm-danger') === '1' ? 'warning' : 'info',
+    danger: btn.getAttribute('data-confirm-danger') === '1',
+    okText: '确认',
+    cancelText: '取消'
+  }).then(function (ok) {
+    if (!ok) return;
+    btn.setAttribute('data-confirmed', '1');
+    btn.click();
+  });
+});
+</script>
 {% if user and user.role == 'readonly_admin' %}<script>
 document.querySelectorAll('form[method="post"]').forEach(function (f) {
   var a = f.getAttribute('action') || '';

@@ -66,8 +66,13 @@ def test_dms_pipeline_card_buttons_default_and_base_url_override(monkeypatch):
     ok_btns = _card_buttons(ok_card)
     assert any(
         b.get("url") == "https://sso-after-sales.m-hero.com/dms/"
-        and (b.get("text") or {}).get("content") == "进入 DMS 数据同步控制台"
+        and (b.get("text") or {}).get("content") == "查看同步状态"
         and b.get("type") == "primary"
+        for b in ok_btns
+    ), ok_btns
+    assert any(
+        b.get("url") == "https://sso-after-sales.m-hero.com/report/"
+        and (b.get("text") or {}).get("content") == "查看区域报表"
         for b in ok_btns
     ), ok_btns
     assert any(
@@ -81,7 +86,7 @@ def test_dms_pipeline_card_buttons_default_and_base_url_override(monkeypatch):
     fail_btns = _card_buttons(fail_card)
     assert len(fail_btns) == 1
     assert fail_btns[0]["url"] == "https://sso-after-sales.m-hero.com/dms/"
-    assert fail_btns[0]["text"]["content"] == "进入 DMS 数据同步控制台"
+    assert fail_btns[0]["text"]["content"] == "查看同步状态"
 
     # MHERO_PUBLIC_BASE_URL 自定义域名覆盖
     monkeypatch.setenv("MHERO_PUBLIC_BASE_URL", "https://custom.m-hero.test/")
@@ -163,7 +168,7 @@ def test_dms_notify_pipeline_and_session_alert_heroclaw_links_and_todos(tmp_path
     assert res_ok["todo"]["created"] == 2
 
     expected_url = "https://sso-after-sales.m-hero.com/dms/"
-    expected_label = "进入 DMS 数据同步控制台"
+    expected_label = "查看同步状态"
 
     # 1) 群机器人卡片
     assert len(captured["webhook"]) == 1
@@ -171,6 +176,7 @@ def test_dms_notify_pipeline_and_session_alert_heroclaw_links_and_todos(tmp_path
     assert wh["action_url"] == expected_url
     assert wh["action_label"] == expected_label
     assert wh["event_type"] == "sync_completed"
+    assert any(b["label"] == expected_label and b["url"] == expected_url and b["type"] == "primary" for b in (wh.get("buttons") or []))
     wh_btns = _card_buttons(wh["payload"]["card"])
     assert any(b.get("url") == expected_url and b["text"]["content"] == expected_label for b in wh_btns)
 
@@ -180,6 +186,7 @@ def test_dms_notify_pipeline_and_session_alert_heroclaw_links_and_todos(tmp_path
         assert item["action_url"] == expected_url
         assert item["action_label"] == expected_label
         assert item["event_type"] == "sync_completed"
+        assert any(b["label"] == expected_label and b["url"] == expected_url and b["type"] == "primary" for b in (item.get("buttons") or []))
         btns = _card_buttons(item["card"])
         assert any(b.get("url") == expected_url and b["text"]["content"] == expected_label for b in btns)
 
@@ -262,9 +269,9 @@ def test_dms_direct_fallbacks_preserve_links_and_buttons(monkeypatch):
     assert len(created_todos) == 1
     td = created_todos[0]
     assert td["origin_url"] == "https://fallback.m-hero.test/dms/"
-    assert td["origin_title"] == "进入 DMS 数据同步控制台"
+    assert td["origin_title"] == "查看同步状态"
     assert td["action_url"] == "https://fallback.m-hero.test/dms/"
-    assert td["action_label"] == "进入 DMS 数据同步控制台"
+    assert td["action_label"] == "查看同步状态"
     assert td["event_type"] == "sync_failed"
     assert "https://fallback.m-hero.test/dms/" in td["description"]
 
@@ -281,26 +288,26 @@ def test_dms_direct_fallbacks_preserve_links_and_buttons(monkeypatch):
         "ou_direct_1",
         "同步提醒正文",
         action_url="https://fallback.m-hero.test/dms/",
-        action_label="进入 DMS 数据同步控制台",
+        action_label="查看同步状态",
         event_type="sync_failed",
     )
     feishu_im.send_card_message(
         "ou_direct_1",
         {"header": {"title": {"tag": "plain_text", "content": "测试卡片"}}, "elements": [{"tag": "div", "text": {"tag": "lark_md", "content": "内容"}}]},
         action_url="https://fallback.m-hero.test/dms/",
-        action_label="进入 DMS 数据同步控制台",
+        action_label="查看同步状态",
         event_type="sync_failed",
     )
     assert len(raw_calls) == 2
     txt_body = json.loads(raw_calls[0]["payload"]["content"])["text"]
     assert "https://fallback.m-hero.test/dms/" in txt_body
-    assert "进入 DMS 数据同步控制台" in txt_body
+    assert "查看同步状态" in txt_body
 
     card_body = json.loads(raw_calls[1]["payload"]["content"])
     btns = _card_buttons(card_body)
     assert any(
         b.get("url") == "https://fallback.m-hero.test/dms/"
-        and (b.get("text") or {}).get("content") == "进入 DMS 数据同步控制台"
+        and (b.get("text") or {}).get("content") == "查看同步状态"
         for b in btns
     )
 
@@ -397,12 +404,17 @@ def test_report_exemption_submitted_and_reviewed_carry_deep_links_and_todo_origi
         assert item["event_type"] == "exemption_submitted"
         assert item["action_url"] == expected_ex_url
         assert item["action_label"] == expected_ex_label
+        struct_btns = item.get("buttons") or []
+        assert [b["label"] for b in struct_btns] == ["同意", "驳回", "查看详情"], struct_btns
+        assert [b["type"] for b in struct_btns] == ["primary", "danger", "default"], struct_btns
+        assert "/report/admin/exemptions/1/quick-action?decision=approve&token=" in struct_btns[0]["url"]
+        assert "/report/admin/exemptions/1/quick-action?decision=reject&token=" in struct_btns[1]["url"]
+        assert struct_btns[2]["url"] == expected_ex_url
         if item.get("card"):
             btns = _card_buttons(item["card"])
-            assert any(
-                b.get("url") == expected_ex_url and (b.get("text") or {}).get("content") == expected_ex_label
-                for b in btns
-            ), btns
+            assert [(b.get("text") or {}).get("content") for b in btns] == ["同意", "驳回", "查看详情"], btns
+            assert [b.get("type") for b in btns] == ["primary", "danger", "default"], btns
+            assert btns[2].get("url") == expected_ex_url
         if item.get("todo"):
             assert item["todo"]["origin_url"] == expected_ex_url
             assert item["todo"]["origin_title"] == expected_ex_label
@@ -425,16 +437,23 @@ def test_report_exemption_submitted_and_reviewed_carry_deep_links_and_todo_origi
     )
     assert r_rev.status_code in (302, 303)
     assert sent_payloads, "豁免审批应派发结果通知"
+    expected_mine_url = "https://sso-after-sales.m-hero.com/report/exemptions/mine"
+    expected_rpt_url = "https://sso-after-sales.m-hero.com/report/"
     for item in sent_payloads:
         assert item["event_type"] == "exemption_reviewed"
-        assert item["action_url"] == expected_ex_url
-        assert item["action_label"] == expected_ex_label
+        assert item["action_url"] == expected_mine_url
+        assert item["action_label"] == "查看审批结果"
+        struct_btns = item.get("buttons") or []
+        assert [(b["label"], b["type"], b["url"]) for b in struct_btns] == [
+            ("查看审批结果", "primary", expected_mine_url),
+            ("查看区域报表", "default", expected_rpt_url),
+        ], struct_btns
         if item.get("card"):
             btns = _card_buttons(item["card"])
-            assert any(
-                b.get("url") == expected_ex_url and (b.get("text") or {}).get("content") == expected_ex_label
-                for b in btns
-            ), btns
+            assert [(b["text"]["content"], b["type"], b["url"]) for b in btns] == [
+                ("查看审批结果", "primary", expected_mine_url),
+                ("查看区域报表", "default", expected_rpt_url),
+            ], btns
 
 
 def test_report_weekly_published_and_test_send_carry_deep_links_and_override(tmp_path, monkeypatch):

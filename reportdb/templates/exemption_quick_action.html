@@ -1,0 +1,134 @@
+{% extends "base.html" %}
+{% from "_entity_links.html" import vin_cell, store_cell with context %}
+{% block title %}快速审批 · 区域报表{% endblock %}
+{% block body %}
+<header class="ant-page-header">
+  <div class="ant-page-header-heading">
+    <h1>{% if r %}快速审批 · {{ kind_cn[r.kind] }} #{{ r.id }}{% else %}快速审批{% endif %}</h1>
+    {% if r %}
+    <div class="ant-page-header-meta">
+      <span class="ant-tag {{ {'pending':'ant-tag-warning','approved':'ant-tag-success','rejected':'ant-tag-error'}.get(r.status,'ant-tag') }}">{{ status_cn[r.status] }}</span>
+      {% if token_valid and r.status == 'pending' %}
+      <span class="ant-tag {{ 'ant-tag-error' if decision == 'reject' else 'ant-tag-processing' }}">{{ '拟驳回' if decision == 'reject' else '拟同意' }}</span>
+      {% endif %}
+    </div>
+    {% endif %}
+  </div>
+  <div class="ant-page-header-actions">
+    {% if r %}<a class="ant-btn" href="/admin/exemptions/{{ r.id }}">查看完整详情</a>{% endif %}
+    <a class="ant-btn" href="/admin/exemptions">返回审批列表</a>
+  </div>
+</header>
+
+{% if msg %}<div class="ant-alert ant-alert-success ant-alert-toast-auto"><span class="ant-alert-icon"><svg class="ai" aria-hidden="true"><use href="#i-check-circle"/></svg></span><div class="ant-alert-content">{{ msg }}</div></div>{% endif %}
+{% if err %}<div class="ant-alert ant-alert-error ant-alert-toast-auto"><span class="ant-alert-icon"><svg class="ai" aria-hidden="true"><use href="#i-close-circle"/></svg></span><div class="ant-alert-content">{{ err }}</div></div>{% endif %}
+
+{% if not_found %}
+<div class="ant-card">
+  <div class="ant-card-body">
+    <div class="ant-empty">
+      <div class="ant-empty-image"><svg class="ai" aria-hidden="true"><use href="#i-inbox"/></svg></div>
+      <div class="ant-empty-title">未找到对应申请</div>
+      <div class="ant-empty-desc">该申请单不存在或已被移除，请前往审批列表查看最新记录。</div>
+      <div class="ant-empty-actions"><a class="ant-btn ant-btn-primary" href="/admin/exemptions">前往审批列表</a></div>
+    </div>
+  </div>
+</div>
+{% elif not token_valid %}
+<div class="ant-card">
+  <div class="ant-card-body">
+    <div class="ant-empty">
+      <div class="ant-empty-image"><svg class="ai" aria-hidden="true"><use href="#i-close-circle"/></svg></div>
+      <div class="ant-empty-title">审批链接无效或已过期</div>
+      <div class="ant-empty-desc">{{ token_error or '当前操作链接已失效或已超出有效期，请在审批列表中继续处理。' }}</div>
+      <div class="ant-empty-actions">
+        {% if r %}<a class="ant-btn" href="/admin/exemptions/{{ r.id }}">查看申请详情</a>{% endif %}
+        <a class="ant-btn ant-btn-primary" href="/admin/exemptions">前往审批列表</a>
+      </div>
+    </div>
+  </div>
+</div>
+{% else %}
+<div class="ant-card">
+  <div class="ant-card-head"><h2 class="ant-card-head-title">申请详情</h2></div>
+  <div class="ant-card-body">
+    <div class="ant-descriptions">
+      {% set _vu = vehicle_url(r.vin) %}
+      <div class="ant-descriptions-item"><span class="ant-descriptions-item-label">申请类型</span><span class="ant-descriptions-item-content">{{ kind_cn[r.kind] }}</span></div>
+      <div class="ant-descriptions-item"><span class="ant-descriptions-item-label">VIN</span><span class="ant-descriptions-item-content">{% if _vu %}<a class="entity-link" href="{{ _vu }}" target="_blank" rel="noopener" data-ds-link="off"><b>{{ r.vin }}</b></a>{% else %}<b>{{ r.vin }}</b>{% endif %}</span></div>
+      <div class="ant-descriptions-item"><span class="ant-descriptions-item-label">涉及指标</span><span class="ant-descriptions-item-content">{{ inds[r.indicator].title if r.indicator in inds else "全部指标（整车）" }}</span></div>
+      <div class="ant-descriptions-item"><span class="ant-descriptions-item-label">门店 / 区域</span><span class="ant-descriptions-item-content">{{ store_cell(r.store_code, r.store_name) }}（{{ r.region or '-' }}）</span></div>
+      <div class="ant-descriptions-item"><span class="ant-descriptions-item-label">申请理由</span><span class="ant-descriptions-item-content">{{ r.reason_category }}：{{ r.reason }}{% if r.evidence %} · 证据：{{ r.evidence }}{% endif %}</span></div>
+      <div class="ant-descriptions-item"><span class="ant-descriptions-item-label">申请人</span><span class="ant-descriptions-item-content">{{ person_name(r.requested_by) }} · {{ r.requested_at }}（快照 {{ r.request_snapshot }}）</span></div>
+      <div class="ant-descriptions-item"><span class="ant-descriptions-item-label">当前状态</span><span class="ant-descriptions-item-content"><span class="ant-tag {{ {'pending':'ant-tag-warning','approved':'ant-tag-success','rejected':'ant-tag-error'}.get(r.status,'ant-tag') }}">{{ status_cn[r.status] }}</span></span></div>
+      {% if r.reviewed_by %}
+      <div class="ant-descriptions-item"><span class="ant-descriptions-item-label">历史审批</span><span class="ant-descriptions-item-content">{{ person_name(r.reviewed_by) }} · {{ r.reviewed_at }}{% if r.review_comment %} · {{ r.review_comment }}{% endif %}</span></div>
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+<div class="ant-card">
+  <div class="ant-card-head"><h2 class="ant-card-head-title">{% if r.status != 'pending' %}审批状态{% elif decision == 'reject' %}确认驳回申请{% else %}确认同意申请{% endif %}</h2></div>
+  <div class="ant-card-body">
+    {% if r.status != 'pending' %}
+    <div class="ant-alert ant-alert-info">
+      <span class="ant-alert-icon"><svg class="ai" aria-hidden="true"><use href="#i-info-circle"/></svg></span>
+      <div class="ant-alert-content">该申请当前状态为「{{ status_cn[r.status] }}」，无需重复处理。</div>
+    </div>
+    <div class="ant-flex ant-mt-3">
+      <a class="ant-btn ant-btn-primary" href="/admin/exemptions/{{ r.id }}">查看申请详情</a>
+      <a class="ant-btn" href="/admin/exemptions">返回审批列表</a>
+    </div>
+    {% else %}
+    <form method="post" action="/admin/{{ 'exclusions' if r.kind == 'exclude' else 'exemptions' }}/{{ r.id }}/quick-action">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="decision" value="{{ decision }}">
+      <input type="hidden" name="token" value="{{ token }}">
+      {% if decision == 'approve' %}
+      <div class="ant-form-item">
+        <label class="ant-form-item-label" for="qa-comment">审批意见（选填）</label>
+        <div class="ant-form-item-control">
+          <input class="ant-input" id="qa-comment" name="comment" maxlength="300" value="{{ comment_val or '' }}" placeholder="可填写审批备注">
+        </div>
+      </div>
+      {% if r.kind == 'exempt' %}
+      <div class="ant-form-row">
+        <div class="ant-form-item">
+          <label class="ant-form-item-label" for="qa-eff">生效日期（选填，默认申请快照日）</label>
+          <div class="ant-form-item-control">
+            <input class="ant-input" id="qa-eff" type="date" name="effective_from" value="{{ effective_from_val or '' }}">
+          </div>
+        </div>
+        <div class="ant-form-item">
+          <label class="ant-form-item-label" for="qa-exp">到期日期（选填，默认永久）</label>
+          <div class="ant-form-item-control">
+            <input class="ant-input" id="qa-exp" type="date" name="expires_at" value="{{ expires_at_val or '' }}">
+          </div>
+        </div>
+      </div>
+      {% endif %}
+      <div class="ant-flex ant-mt-3">
+        <button class="ant-btn ant-btn-primary" id="btn-quick-approve" type="submit"><svg class="ai" aria-hidden="true"><use href="#i-check"/></svg>确认同意</button>
+        <a class="ant-btn" href="/admin/exemptions/{{ r.id }}">查看完整详情</a>
+        <a class="ant-btn" href="/admin/exemptions">返回审批列表</a>
+      </div>
+      {% else %}
+      <div class="ant-form-item">
+        <label class="ant-form-item-label" for="qa-comment">驳回理由（必填）</label>
+        <div class="ant-form-item-control">
+          <textarea class="ant-input" id="qa-comment" name="comment" rows="3" maxlength="300" required placeholder="请填写驳回原因，将同步通知申请人">{{ comment_val or '' }}</textarea>
+        </div>
+      </div>
+      <div class="ant-flex ant-mt-3">
+        <button class="ant-btn ant-btn-danger" id="btn-quick-reject" type="submit"><svg class="ai" aria-hidden="true"><use href="#i-close"/></svg>确认驳回</button>
+        <a class="ant-btn" href="/admin/exemptions/{{ r.id }}">查看完整详情</a>
+        <a class="ant-btn" href="/admin/exemptions">返回审批列表</a>
+      </div>
+      {% endif %}
+    </form>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
+{% endblock %}
