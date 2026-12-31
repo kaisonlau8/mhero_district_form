@@ -1,9 +1,13 @@
 # DMS 数据同步控制台与区域报表
 
-本仓库同时承载 **DMS 数据同步控制台（系统数据中台，`:9003`）** 与 **区域报表（`:9013`）**：
+本仓库隶属 **猛士售后智能管理** 平台，同时承载 **DMS 数据同步控制台（系统数据中台，`:9003`）** 与 **区域报表（`reportdb`，`:9013`）**：
 
-- **DMS 数据同步控制台（`:9003`）**：唯一托管 DMS 浏览器登录会话、会话保活、自动补登录与全系统 DMS 数据采集任务（08:30 区域报表 7 表与保养提醒任务、09:50 / 16:50 事故维修工单），并通过共享中台目录 `MHERO_DMS_DATA_DIR` 及开放接口 `/api/v1/*` 向各业务系统提供标准化数据。
-- **区域报表（`:9013`）**：全国与各区域售后指标总览、明细与豁免审批。
+- **DMS 数据同步控制台（`:9003`）**：全平台唯一托管 DMS 浏览器登录会话、会话保活、自动补登录与全系统 DMS 定时采集任务的数据中台，覆盖：
+  - 每日 **08:30** 自动同步区域报表 7 表与保养提醒任务（供区域报表与 VIP 保养提醒消费）；
+  - 每日 **09:50 / 16:50** 自动同步近 30 天事故维修工单（供事故车提醒消费）；
+  - 每周定时（每周一 **03:30**）自动同步 DMS **车主档案（客户信息）、车辆档案与客户车辆关系**三表，供 **门店与用户分群（`:9016`）** 及 NSS 消费；
+  - 通过共享中台目录 `MHERO_DMS_DATA_DIR` 与开放接口 `/api/v1/*` 分发标准化数据；后台全自动定时运行，**控制台前端已全面取消手动同步/刷新按钮**，并接入 **HeroClaw 统一通知管理（`/notifications`）**。
+- **区域报表（`reportdb`，`:9013`）**：全国、区域与单店售后指标总览、明细数据、猛士周报及修正结果（原豁免）/ 整车剔除审批；接入全平台统一 `mh_sso` 认证与五级角色体系、HeroClaw 带一键审批交互按钮的飞书卡片、一店一路由 / 一车一路由直链穿透与固定浮层 `MheroFeedback` 反馈。
 - **本地网页 / 桌面模式**：FastAPI 上传生成（`:8000`）与 `pywebview` 封装。
 
 > 工具集总览 / 文档地图 / 依赖关系：[m-hero](https://github.com/kaisonlau8/m-hero)
@@ -13,11 +17,15 @@
 | DMS 数据同步控制台 | `http://127.0.0.1:9003` |
 | 区域报表 | `http://127.0.0.1:9013` |
 | 黄页（本地） | `http://127.0.0.1:9004` |
-| DMS 会话与数据中台 | 本系统唯一托管 DMS 会话，向 VIP / 事故车 / 区域报表 / NSS 分发数据 |
+| 猛士联络人（本地） | `http://127.0.0.1:9015` |
+| 门店与用户分群（本地） | `http://127.0.0.1:9016` |
+| HeroClaw 通知中心（本地） | `http://127.0.0.1:9017` |
+| DMS 会话与数据中台 | 本系统唯一托管 DMS 会话，向区域报表 / VIP / 事故车 / NSS / 门店与用户分群分发数据 |
 
 ## 文档导航
 
 - 工具集：[m-hero](https://github.com/kaisonlau8/m-hero) · [共享浏览器](https://github.com/kaisonlau8/m-hero/blob/main/docs/SHARED_DMS_BROWSER.md)
+- [区域报表架构与口径文档](docs/REPORTDB.md)
 - [使用文档](docs/usage.md)
 - [开发文档](docs/development.md)
 - [打包与发版文档](docs/release.md)
@@ -107,50 +115,51 @@ build_macos_app.py            本地打包脚本
 .github/workflows/release.yml GitHub Actions 打包与 Release 上传
 ```
 
-## DMS 自动爬取 + 每天 08:30 出报表
+## DMS 数据同步控制台（`:9003`）与定时自动采集
 
-依赖共享 Chromium 会话（与事故车/VIP 相同）：`DFMC_DMS_SESSION_HOME=/Users/i/dms-shared-session`。浏览器需已登录 DMS。
+依赖共享浏览器会话：`DFMC_DMS_SESSION_HOME=/Users/i/dms-shared-session`（生产环境由统一守护进程维持会话保活与自动补登录）。
 
-### 时刻表与强刷保护
+### 全平台统一 DMS 定时同步任务清单
 
 共享时刻表：`$DFMC_DMS_SESSION_HOME/.runtime/crawl_schedule.json`  
 完整说明：[m-hero/docs/SHARED_DMS_BROWSER.md](https://github.com/kaisonlau8/m-hero/blob/main/docs/SHARED_DMS_BROWSER.md)
 
-| id | 计划时间 | owner | 说明 |
-|----|----------|--------|------|
-| `district-form` | **08:30** | `mhero_district_form` | launchd `com.mhero-district-form.pipeline` |
+| 任务 | 自动同步计划 | 消费系统 | 说明 |
+|------|--------------|----------|------|
+| 区域报表 7 表与保养提醒任务 | **每日 08:30** | 区域报表（`:9013`）、VIP 保养提醒 | 采集 7 份源表并更新日报/数据中台快照 |
+| 事故维修工单（近 30 天） | **每日 09:50 / 16:50** | 事故车提醒 | 自动同步工单明细并发布至中台目录 |
+| 车主档案 / 车辆档案 / 客户车辆关系三表 | **每周一 03:30** | 门店与用户分群（`:9016`）、NSS | 每周定时自动采集并触发分群中台刷新（亦支持后台导入本地表格） |
 
-- **08:27** 起禁强刷（`pre_minutes=3`），爬取登记结束后恢复
-- 若 08:30 后未开跑，最长禁刷约 45 分钟（`await_start_minutes`）
-- 每次爬取结束后在当前标签打开 `https://m-dms.dfmc.com.cn/` 做一次整页跳转
-- 错峰：VIP 09:00、事故车 10:00 / 17:00 — 勿并行导出
+- 控制台前端全面采用**全自动定时运行**模式，**已取消前端「立即同步」「手动触发」「刷新」等手动同步按钮**，页面干净展示各业务数据集的自动同步周期、最新自动同步时间、记录规模、报表周期配置与最近执行摘要；
+- 后台定时调度（`cron` / `launchd`）及命令行维护入口保持 100% 正常运行；
+- 强刷保护：08:27 起禁强刷（`pre_minutes=3`），采集登记结束后恢复；若未开跑最长禁刷约 45 分钟（`await_start_minutes`）；各任务错峰运行避免并行导出。
 
 | 项 | 值 |
 |----|-----|
 | 本地控制台 | `http://127.0.0.1:9003` |
-| Tunnel | `m-hero-district-form` → `:9003`（hostname 仅写本机） |
-| 导出 | 完整公式版 Excel（`/api/report/latest`） |
+| 通知管理 | `http://127.0.0.1:9003/notifications`（接入 HeroClaw 统一配置规则与全国收件人） |
+| 联系人 | `http://127.0.0.1:9003/contacts`（门店联系人严格只读，同步自「猛士联络人 `:9015`」；列表仅展示姓名） |
+| 报表下载 | `/api/report/latest` |
 
 ```bash
-# 控制台：配置年份/季度、上传默认模板、手动触发流水线
+# 控制台：查看自动同步状态、配置报表周期与通知管理
 ./run.sh --console
 # http://127.0.0.1:9003
 
-# 手动跑完整流水线（爬 7 份源表 → 生成区域报表）
+# 命令行运行完整流水线（采集 7 份源表 → 生成区域报表）
 ./run.sh --pipeline --year 2026 --quarter 3
 
-# 仅用已下载文件生成报表
+# 命令行仅用已下载文件生成报表
 ./run.sh --pipeline --skip-crawl
 ```
 
-定时任务（launchd）：
+定时任务（`launchd` / 生产 `cron`）：
 
 - `com.mhero-district-form.web` — 控制台常驻 `:9003`
 - `com.mhero-district-form.pipeline` — 每天 **08:30** 跑 `run_pipeline.py`（读取 `config/crawl_settings.json` 的年/季度）
-- `com.cloudflare.cloudflared.m-hero-district-form` — Cloudflare Tunnel
+- `com.cloudflare.cloudflared.m-hero-district-form` — Tunnel 转发（公网域名仅放本机/服务器配置，不写入仓库）
 
-报表生成后（成功或失败）会通过飞书群机器人 Webhook 推送卡片；成功时可点「下载报表」。不发给门店。控制台「联系人」页只维护全国收件人，成功或失败时私聊同一张卡片，有 Excel 时附上文件。
-下载链接前缀由 `.env` 的 `PUBLIC_BASE_URL` 配置（勿把生产域名写进仓库示例以外的提交）。私聊使用 HeroClaw 的 `APP_ID` / `APP_SECRET`，只放本地 `.env`。
+同步结果、日报生成与会话异常告警统一接入 **HeroClaw 通知管理（`/notifications`）**，由 HeroClaw（`:9017`）下发带交互按钮的飞书卡片（含「查看同步状态」主按钮，成功时附带「查看区域报表」与「下载报表」按钮），并支持在通知管理页维护全国收件人（所有界面一律展示人员姓名、不展示手机号）。公网跳转根地址由环境变量 `MHERO_PUBLIC_BASE_URL`（如 `https://<your-hostname>`）配置，敏感凭据仅放本地 `.env`。
 
 产物目录：`download/`（源表）、`output/`（`区域各指标情况一览MMDD.xlsx`）。
 
@@ -178,17 +187,29 @@ build_macos_app.py            本地打包脚本
 - [打包与发版文档](docs/release.md)
 
 
-## 区域报表（reportdb，系统计算；Excel 为默认旧路径）
+## 区域报表（`reportdb`，`:9013`）
 
-`reportdb/` 把「区域各指标情况一览」的 5 张汇总表从 Excel 模板公式改为 SQLite 计算，并给每张表、每份明细一个独立网页（FastAPI）。
-默认 Excel 流程不受影响。设 `MHERO_REPORT_ENGINE=reportdb` 后，日报改由系统入库、计算并导出（取代 Excel 模板公式，下线模板管理，飞书推送格式不变，详见 docs/REPORTDB.md 第 7c 节）；出口车等可按规则/督导申请从分子分母剔除。`MHERO_REPORTDB=1`（默认关闭）时，每天抓取、出 Excel、飞书推送都照旧做完后，会多一步：同步门店并把当天 7 张表存进区域报表、重算汇总，网页显示当天数据；失败只记日志。门店以多维表格为准，不在表内的门店不计入任何指标；网页需登录。
+`reportdb/` 将「区域各指标情况一览」的 5 张汇总表、门店指标、6 份源明细表与猛士周报转为 SQLite 计算 + FastAPI 网页服务（`MHERO_REPORT_ENGINE=reportdb` 为现行生产引擎，Excel 模板路径保留作历史对照与对账基准）：
 
-```
-python -m reportdb.migrate                                   # 建库 + 从模板种子初始化门店/区域/备件清单
+- **统一认证与五级权限体系**：
+  - 接入全平台统一 `mh_sso`（默认飞书验证码 OTP 登录，底部支持切换「通过飞书登录」一键登录与「通过密码登录」；首次注册尚未设置密码的新用户携带 `npw=true` 时自动拦截至 `/_auth/set-password` 完成设密，API 返回 `403 password_setup_required`）；
+  - 执行全平台五级角色权限：**超级管理员（`admin`） / 只读管理员（`readonly_admin`） / 督导（`supervisor`） / 门店（`store`） / 用户（`user`）**，实时读取共享权限策略 `permissions-policy.json`；
+  - 原本地用户管理 `/admin/users` 已停用全部写操作（返回 `403`），访问 `GET /admin/users*` 自动 `302` 跳转至黄页 **「权限与账号管理中心（`/admin/accounts`）」**。
+- **豁免（修正结果）与整车剔除审批 + HeroClaw 交互卡片**：
+  - 接入 HeroClaw 通知管理（`/notifications`），督导提交修正结果或整车剔除申请后，自动向管理员下发带 **`同意`（`primary`） / `驳回`（`danger`） / `查看详情`（`default`）** 3 枚结构化按钮的飞书卡片；
+  - 「同意 / 驳回」直达签名一键审批落地页（`/admin/{exemptions,exclusions}/{id}/quick-action`，双重校验超级管理员登录态与 HMAC-SHA256 签名令牌；GET 只读防预加载误写库，POST 落库审批并自动回发带「查看审批结果」「查看区域报表」按钮的结果卡片）；区域日报/周报更新卡片附带「查看区域报表」主按钮。
+- **一店一路由 / 一车一路由直链穿透与主数据协同**：
+  - 门店、大区与服务督导主数据实时只读同步自 **猛士联络人（`:9015`）**，不在在网名单内的门店不计入指标；
+  - 支持一店一路由（`/stores/{code}` 顶部集成 7 系统跨系统切换栏，可直达联络人、分群档案、超时、NSS、事故车、VIP 等）与一车一路由（明细/审批页 VIN 与车主直链 **门店与用户分群（`:9016`）** 专属档案页）。
+- **脱敏、展示与交互规范**：
+  - 明细展示与导出仅对 11 位手机号与 18 位身份证号脱敏；全系统员工、申请人、审批人及收件人界面**一律展示用户姓名，不展示手机号**；
+  - 全站已移除手动同步/刷新按钮，所有操作结果提示与二次确认均采用固定浮层 `MheroFeedback`（零布局挤压、零滚动跳动）。
+
+```bash
+python -m reportdb.migrate                                   # 建库 + 初始化基础表结构
 python -m reportdb.ingest --dir download --date 2026-10-09   # 7 份源报表入库并重算
-python -m reportdb.users create-admin --username admin        # 创建首个管理员（交互输入密码）
-python -m reportdb.webapp --port 9013                        # 网页 + /api（全站需登录）
-python -m pytest                                             # 测试（对账测试约 40 秒/项，REPORTDB_SKIP_PARITY=1 可跳过）
+python -m reportdb.webapp --port 9013                        # 启动区域报表 Web + /api（全站鉴权）
+REPORTDB_SKIP_PARITY=1 pytest -q                             # 运行单测（跳过耗时逐格对账用例）
 ```
 
-口径、表结构、访问保护、对账方法见 [docs/REPORTDB.md](docs/REPORTDB.md)。
+详细口径、表结构、审批流与对账方法见 [docs/REPORTDB.md](docs/REPORTDB.md)。

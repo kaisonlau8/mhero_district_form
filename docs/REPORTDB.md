@@ -1,7 +1,14 @@
 # 区域报表（reportdb）：系统计算「区域各指标情况一览」
 
+> **现行架构说明（猛士售后智能管理平台）**：
+> - **统一认证与五级权限**：已接入全平台统一 `mh_sso`（飞书验证码 OTP 默认 + 飞书一键登录 + 密码登录；首次注册未设密会话 `npw=true` 自动拦截至 `/_auth/set-password`，API 返回 `403 password_setup_required`），并全面实施五级角色体系（`admin` 超级管理员 / `readonly_admin` 只读管理员 / `supervisor` 督导 / `store` 门店 / `user` 用户），实时读取共享策略 `permissions-policy.json`。
+> - **用户管理迁至黄页**：原本地 `/admin/users` 已停用全部写操作（返回 `403`），访问 `GET /admin/users*` 自动 `302` 跳转至黄页 **「权限与账号管理中心（`/admin/accounts`）」**；下方第 4 / 7.3 节中关于本地 `/admin/users` 与三角色表的描述仅作早期演进历史保留。
+> - **门店主数据与实体直链**：门店与督导/负责人主数据实时只读同步自 **猛士联络人（`:9015`）**；支持一店一路由（`/stores/{code}` 含跨系统切换栏）与一车一路由（VIN / 车主直链分群中台 `:9016` 专属档案页）。
+> - **隐私脱敏与人员展示**：明细展示与导出**仅对 11 位手机号与 18 位身份证号脱敏**（VIN、姓名、车牌等业务字段按角色权限正常展示）；全系统员工、申请人、审批人及收件人界面一律展示人员姓名、不展示手机号。
+> - **HeroClaw 卡片交互与浮层反馈**：接入 HeroClaw 通知管理（`/notifications`），督导提交豁免/剔除申请后下发带「同意 / 驳回 / 查看详情」按钮的飞书卡片并支持签名一键审批落地页（`/admin/{exemptions,exclusions}/{id}/quick-action`）；全站已取消手动同步/刷新按钮，统一采用固定浮层 `MheroFeedback` 反馈。
+
 目标：不再靠 `report_template.xlsx` 里约 4200 个公式出数，改为在 SQLite 里存数据、用 SQL + Python 计算，每张表一个独立网页。
-**Excel 路径（`app/processor.py` + 模板 + `run_pipeline.py` 推送）原样保留，作为回退和对照。** reportdb 默认不参与生产流程。
+**Excel 路径（`app/processor.py` + 模板 + `run_pipeline.py` 推送）保留作为历史回退与逐格对账基准。** 生产环境通过 `MHERO_REPORT_ENGINE=reportdb` 启用系统计算与日报导出。
 
 ```
 reportdb/
