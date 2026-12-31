@@ -238,7 +238,16 @@ def test_oidc_flow_with_mocked_idp(app_env, monkeypatch):
 def test_every_route_is_guarded(app_env):
     """防遗漏：除登录相关与探活外，所有路由都必须带登录依赖。"""
     app = create_app(app_env)
-    open_paths = {"/login", "/api/health", "/auth/oidc/login", "/auth/oidc/logout", "/auth/oidc/callback"}
+    open_paths = {
+        "/login",
+        "/api/health",
+        "/auth/oidc/login",
+        "/auth/oidc/logout",
+        "/auth/oidc/callback",
+        "/_auth/login",
+        "/_auth/logout",
+        "/_auth/callback",
+    }
     for r in app.routes:
         path = getattr(r, "path", "")
         if not hasattr(r, "dependant") or path in open_paths:

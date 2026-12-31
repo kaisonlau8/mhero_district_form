@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
+import hashlib
 import hmac
 import os
 import re
@@ -33,16 +34,27 @@ from . import spare as spare_mod
 from . import stores as stores_mod
 from . import recipients as recip_mod
 from .auth import AuthError, get_backend, service
+from .auth.base import Identity
 from .forbidden_page import DEFAULT_HUB_URL, render_no_access
 from .auth.oidc import STATE_COOKIE
 
 try:
     from mhero_auth import policy as _mhero_policy, roles as _mhero_roles
-    from mhero_auth.core import Session as _MHeroSession
+    from mhero_auth.core import (
+        SSO_COOKIE_DEFAULT as _SSO_COOKIE_DEFAULT,
+        Session as _MHeroSession,
+        clear_sso_cookie as _clear_sso_cookie,
+        verify_sso_ticket as _verify_sso_ticket,
+        verify_sso_token as _verify_sso_token,
+    )
 except ImportError:  # pragma: no cover
     _mhero_policy = None
     _mhero_roles = None
     _MHeroSession = None
+    _SSO_COOKIE_DEFAULT = "mh_sso"
+    _verify_sso_token = None
+    _verify_sso_ticket = None
+    _clear_sso_cookie = None
 from .masking import (
     mask_exemption_log_row,
     mask_exemption_row,
@@ -159,6 +171,16 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     class NotAuthenticated(Exception):
         pass
 
+    class NoAppAccess(Exception):
+        def __init__(self, display_name: str = ""):
+            super().__init__("no app access")
+            self.display_name = display_name
+
+    class AccountDisabled(Exception):
+        def __init__(self, message: str = "账号已被停用"):
+            super().__init__(message)
+            self.message = message
+
     def _norm_role(raw: Any) -> str:
         r = str(raw or "").strip().lower()
         if r in ("admin", "readonly_admin", "supervisor", "store", "user"):
@@ -173,6 +195,31 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return str(raw or "").strip()
 
     _UNIFIED_GATEWAY_HOST = "sso-after-sales.m-hero.com"
+
+    def _login_mode() -> str:
+        return (
+            os.getenv("MHERO_AUTH_REPORTDB_LOGIN_MODE")
+            or os.getenv("MHERO_AUTH_LOGIN_MODE")
+            or "casdoor"
+        ).strip().lower()
+
+    def _is_feishu_otp() -> bool:
+        return _login_mode() == "feishu_otp"
+
+    def _sso_secret() -> str:
+        return (
+            os.getenv("MHERO_AUTH_REPORTDB_SSO_SECRET")
+            or os.getenv("MHERO_AUTH_SSO_SECRET")
+            or os.getenv("MHERO_AUTH_REPORTDB_SESSION_SECRET")
+            or os.getenv("MHERO_AUTH_SESSION_SECRET")
+            or ""
+        ).strip()
+
+    def _sso_cookie_name() -> str:
+        return (os.getenv("MHERO_AUTH_SSO_COOKIE_NAME") or _SSO_COOKIE_DEFAULT or "mh_sso").strip()
+
+    def _sso_cookie_domain() -> str:
+        return (os.getenv("MHERO_AUTH_REPORTDB_COOKIE_DOMAIN") or os.getenv("MHERO_AUTH_COOKIE_DOMAIN") or "").strip()
 
     def _request_host_only(request: Request | None) -> str:
         if request is None:
@@ -189,6 +236,51 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     def _hub_accounts_url(request: Request | None = None) -> str:
         return f"{_hub_base_url(request)}/admin/accounts"
+
+    def _report_public_base(request: Request) -> str:
+        if _request_host_only(request) == _UNIFIED_GATEWAY_HOST:
+            return f"https://{_UNIFIED_GATEWAY_HOST}/report"
+        explicit = (
+            os.getenv("REPORTDB_PUBLIC_BASE_URL")
+            or os.getenv("MHERO_AUTH_REPORTDB_BASE_URL")
+            or ""
+        ).strip().rstrip("/")
+        if explicit:
+            return explicit
+        raw_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+        if raw_host:
+            proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip()
+            return f"{proto}://{raw_host}".rstrip("/")
+        return str(request.base_url).rstrip("/")
+
+    def _hub_login_url(request: Request, next_path: str = "/") -> str:
+        nxt = safe_next(next_path)
+        if _request_host_only(request) == _UNIFIED_GATEWAY_HOST:
+            if nxt == "/report" or nxt.startswith("/report/"):
+                full_next = nxt
+            else:
+                full_next = "/report" + (nxt if nxt.startswith("/") else "/" + nxt)
+            return f"https://{_UNIFIED_GATEWAY_HOST}/_auth/login?next={quote(full_next, safe='')}"
+        full_url = _report_public_base(request) + nxt
+        return f"{_hub_base_url(request)}/_auth/login?next={quote(full_url, safe='')}"
+
+    def _hub_logout_url(request: Request) -> str:
+        return f"{_hub_base_url(request)}/_auth/logout"
+
+    def _clear_auth_cookies(request: Request, resp: Response) -> None:
+        resp.delete_cookie(service.SESSION_COOKIE, path="/")
+        cname = _sso_cookie_name()
+        if _is_feishu_otp() or cname in request.cookies:
+            sec = secure_cookie(request)
+            dom = _sso_cookie_domain()
+            if _clear_sso_cookie is not None:
+                resp.headers.append("set-cookie", _clear_sso_cookie(secure=sec, cookie_name=cname, domain=dom, path="/"))
+                if dom:
+                    resp.headers.append("set-cookie", _clear_sso_cookie(secure=sec, cookie_name=cname, domain="", path="/"))
+            else:
+                resp.delete_cookie(cname, path="/")
+                if dom:
+                    resp.delete_cookie(cname, path="/", domain=dom)
 
     class Principal:
         def __init__(
@@ -379,7 +471,67 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     return short, "、".join(self.store_codes)
             return "", ""
 
-    def _build_live_principal(conn, row, csrf: str) -> Principal:
+    def _sso_payload_from_request(request: Request) -> tuple[dict[str, Any] | None, str, bool]:
+        """校验跨系统共享 mh_sso Cookie；返回 (payload, raw_token, stale_or_revoked)。"""
+        sso_tok = request.cookies.get(_sso_cookie_name()) or ""
+        if not sso_tok:
+            return None, "", False
+        sso_sec = _sso_secret()
+        if not sso_sec or _verify_sso_token is None:
+            return None, "", False
+        data = _verify_sso_token(sso_sec, sso_tok)
+        if not data or not str(data.get("name") or "").strip():
+            return None, "", True
+        uname = str(data["name"]).strip()
+        iat = float(data.get("iat") or 0)
+        if iat < service.revoked_after(uname):
+            return None, "", True
+        return data, sso_tok, False
+
+    def _sso_csrf_token(sso_secret: str, sso_token: str) -> str:
+        return hmac.new(
+            sso_secret.encode("utf-8"),
+            ("reportdb_csrf:" + sso_token).encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()[:32]
+
+    def _provision_sso_payload(conn, data: dict[str, Any]):
+        """将 mh_sso / ticket payload 映射并同步至 reportdb 本地 users 表（供豁免单外键引用）。"""
+        uname = str(data.get("name") or "").strip()
+        disp = str(data.get("dn") or uname).strip()
+        role = _norm_role(data.get("role"))
+        ga = bool(data.get("ga")) or role == "admin"
+        full_detail = role in ("admin", "readonly_admin", "supervisor", "store")
+
+        existing = service.get_user(conn, uname)
+        if existing is not None:
+            if existing["disabled"]:
+                raise AccountDisabled("账号已被停用")
+            if (
+                existing["auth_source"] == "oidc"
+                and existing["username"] == uname
+                and (existing["display_name"] or "") == disp
+                and _norm_role(existing["role"]) == role
+                and int(existing["global_admin"] or 0) == int(ga)
+                and int(existing["full_detail"] or 0) == int(full_detail)
+            ):
+                return existing
+        ident = Identity(uname, disp, role, full_detail, "oidc", global_admin=ga)
+        try:
+            return service.provision_external(conn, ident)
+        except AuthError as exc:
+            if "停用" in str(exc):
+                raise AccountDisabled(str(exc)) from exc
+            raise HTTPException(exc.status if exc.status in (400, 401, 403) else 403, str(exc)) from exc
+
+    def _build_live_principal(
+        conn,
+        row,
+        csrf: str,
+        *,
+        token_apps: tuple[str, ...] | None = None,
+        sso_payload: dict[str, Any] | None = None,
+    ) -> Principal:
         raw_role = _norm_role(row["role"])
         uname = str(row["username"] or "").strip()
         disp = str(row["display_name"] or uname).strip()
@@ -391,27 +543,36 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         pol_path = _mhero_policy.policy_path(os.environ, overrides_file=ov_path) if _mhero_policy is not None else ""
         has_pol = bool(pol_path and _mhero_policy is not None and _mhero_policy.policy_file_exists(pol_path))
 
+        binding = (
+            _mhero_policy.get_account_binding(uname, pol_path)
+            if (has_pol and _mhero_policy is not None)
+            else {"regions": [], "store_codes": [], "use_template_apps": True, "custom_apps": [], "global_role": ""}
+        )
+        # 策略文件里的 global_role 实时覆盖（黄页权限中心改角色免重登生效）
+        pol_global_role = str(binding.get("global_role") or "").strip().lower()
+        if pol_global_role in ("admin", "readonly_admin", "supervisor", "store", "user"):
+            raw_role = pol_global_role
+            ga = (raw_role == "admin")
+
         eff = raw_role
         if _mhero_roles is not None and ov_path:
             eff = _norm_role(_mhero_roles.effective_role(raw_role, uname, "report", global_admin=ga, path=ov_path))
 
-        effective_apps: tuple[str, ...] = ()
+        effective_apps: tuple[str, ...] = tuple(token_apps or ())
         if has_pol and _mhero_policy is not None:
             effective_apps = _mhero_policy.resolve_effective_apps(
                 uname,
                 raw_role,
                 global_admin=ga,
                 global_readonly_admin=(raw_role == "readonly_admin"),
+                token_apps=effective_apps,
                 path=pol_path,
             )
             if not ga and "report" not in effective_apps:
-                raise HTTPException(403, "当前账号未开通「区域报表」访问权限，请联系管理员在权限管理中心开通")
-
-        binding = (
-            _mhero_policy.get_account_binding(uname, pol_path)
-            if (has_pol and _mhero_policy is not None)
-            else {"regions": [], "store_codes": [], "use_template_apps": True, "custom_apps": []}
-        )
+                raise NoAppAccess(disp)
+        elif sso_payload is not None and os.getenv("MHERO_AUTH_REQUIRE_APP", "").strip().lower() in ("1", "true", "yes", "on"):
+            if not ga and raw_role != "readonly_admin" and "report" not in effective_apps:
+                raise NoAppAccess(disp)
 
         user_regions: tuple[str, ...] = ()
         policy_regions_explicit = False
@@ -556,10 +717,30 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return path in _STORE_ALLOWED_EXACT or path.startswith(_STORE_ALLOWED_PREFIXES)
 
     def login_required(request: Request, conn=Depends(get_conn)) -> Principal:
+        sso_data, sso_tok, sso_stale = _sso_payload_from_request(request)
         got = service.load_session(conn, request.cookies.get(service.SESSION_COOKIE))
-        if not got:
-            raise NotAuthenticated()
-        p = _build_live_principal(conn, *got)
+        if sso_data is not None:
+            row = _provision_sso_payload(conn, sso_data)
+            if got is not None and got[0]["username"] == row["username"]:
+                csrf_tok = got[1]
+            else:
+                csrf_tok = _sso_csrf_token(_sso_secret(), sso_tok)
+            p = _build_live_principal(
+                conn,
+                row,
+                csrf_tok,
+                token_apps=tuple(sso_data.get("ap") or ()),
+                sso_payload=sso_data,
+            )
+        else:
+            if sso_stale:
+                request.state.clear_stale_sso = True
+                if got is not None and _is_feishu_otp():
+                    service.destroy_session(conn, request.cookies.get(service.SESSION_COOKIE))
+                    raise NotAuthenticated()
+            if not got:
+                raise NotAuthenticated()
+            p = _build_live_principal(conn, *got)
         pv = request.cookies.get(PREVIEW_COOKIE)
         if pv and p.role == "admin" and pv.isdigit():
             t = conn.execute("SELECT * FROM users WHERE id=? AND role='supervisor' AND disabled=0", (int(pv),)).fetchone()
@@ -621,9 +802,39 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @app.exception_handler(NotAuthenticated)
     def _unauth(request: Request, exc: NotAuthenticated):
         if request.url.path.startswith(("/api/", "/export/")):
-            return JSONResponse({"detail": "未登录"}, status_code=401)
-        nxt = request.url.path + (("?" + request.url.query) if request.url.query else "")
-        return RedirectResponse("/login?" + urlencode({"next": nxt}), status_code=303)
+            resp: Response = JSONResponse({"detail": "未登录"}, status_code=401)
+        else:
+            nxt = request.url.path + (("?" + request.url.query) if request.url.query else "")
+            if _is_feishu_otp():
+                resp = RedirectResponse(_hub_login_url(request, nxt), status_code=302)
+            else:
+                resp = RedirectResponse("/login?" + urlencode({"next": nxt}), status_code=303)
+        if getattr(request.state, "clear_stale_sso", False):
+            _clear_auth_cookies(request, resp)
+        return resp
+
+    @app.exception_handler(NoAppAccess)
+    def _no_app_access(request: Request, exc: NoAppAccess):
+        if request.url.path.startswith(("/api/", "/export/")):
+            return JSONResponse({"detail": "当前账号未开通「区域报表」访问权限，请联系管理员在权限管理中心开通"}, status_code=403)
+        return HTMLResponse(
+            render_no_access(exc.display_name, "区域报表", _hub_base_url(request) + "/", "/auth/oidc/logout", ds_dir=_DS_DIR),
+            status_code=403,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.exception_handler(AccountDisabled)
+    def _acct_disabled(request: Request, exc: AccountDisabled):
+        if request.url.path.startswith(("/api/", "/export/")):
+            resp: Response = JSONResponse({"detail": exc.message}, status_code=403)
+        else:
+            resp = HTMLResponse(
+                render_no_access("", "区域报表", _hub_base_url(request) + "/", "/auth/oidc/logout", ds_dir=_DS_DIR),
+                status_code=403,
+                headers={"Cache-Control": "no-store"},
+            )
+        _clear_auth_cookies(request, resp)
+        return resp
 
     def safe_next(n: str | None) -> str:
         return n if n and n.startswith("/") and not n.startswith("//") and "\\" not in n else "/"
@@ -724,9 +935,9 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             "scope_badge_title": scope_title,
             "hub_accounts_url": _hub_accounts_url(request),
             "stores_synced_at": get_meta(conn, "stores_directory_synced_at") or get_meta(conn, "stores_synced_at"),
-            "can_change_password": bool(user and backend.manages_users and user.auth_source == "local"),
-            # SSO (OIDC) users manage their password in the IdP's personal center (Casdoor /account)
-            "account_url": _sso_account_url() if user and not backend.manages_users else "",
+            "can_change_password": (False if _is_feishu_otp() else bool(user and backend.manages_users and user.auth_source == "local")),
+            # 飞书验证码模式下「账号设置」统一指向黄页 /account；Casdoor OIDC 模式下指向 IdP /account
+            "account_url": ((_hub_base_url(request) + "/account") if (user and _is_feishu_otp()) else (_sso_account_url() if user and not backend.manages_users else "")),
             "mode": config.region_mode(), "table_titles": TABLE_TITLES, "datasets": DATASETS,
             "person_name": _person_name,
             "is_phone": recip_mod.is_mobile_phone,
@@ -1557,10 +1768,51 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                         "active_stores_without_stock": max(0, active_total - stock_hit)}
         return out
 
+    def _handle_sso_ticket(request: Request, conn, ticket: str) -> Response:
+        """旧独立域名跨子域一次性 SSO ticket 回调：验签 -> 同步本地映射 -> 校验准入 -> 签发 reportdb_session 并回跳。"""
+        sso_sec = _sso_secret()
+        data = _verify_sso_ticket(sso_sec, ticket) if (sso_sec and _verify_sso_ticket is not None) else None
+        if not data or not str(data.get("name") or "").strip():
+            return HTMLResponse(
+                "<meta name='viewport' content='width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover'>"
+                "<meta charset=utf-8><p>登录凭证已过期或无效，请重新登录</p><p><a href='/login'>重新登录</a></p>",
+                status_code=401,
+            )
+        uname = str(data["name"]).strip()
+        if float(data.get("iat") or 0) < service.revoked_after(uname):
+            return HTMLResponse(
+                "<meta name='viewport' content='width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover'>"
+                "<meta charset=utf-8><p>登录状态已失效，请重新登录</p><p><a href='/login'>重新登录</a></p>",
+                status_code=401,
+            )
+        row = _provision_sso_payload(conn, data)
+        # 校验是否有权进入「区域报表」（无权时抛出 NoAppAccess 返回友好 403 页）
+        _build_live_principal(
+            conn,
+            row,
+            "ticket-check",
+            token_apps=tuple(data.get("ap") or ()),
+            sso_payload=data,
+        )
+        nxt = safe_next(str(data.get("next") or request.query_params.get("next") or "/"))
+        resp = RedirectResponse(nxt, status_code=303)
+        resp.delete_cookie(STATE_COOKIE, path="/")
+        return start_session(request, conn, row, resp)
+
     @app.get("/login", response_class=HTMLResponse)
     def login_page(request: Request, next: str = "/", conn=Depends(get_conn)):
-        if service.load_session(conn, request.cookies.get(service.SESSION_COOKIE)):
+        sso_data, _sso_tok, sso_stale = _sso_payload_from_request(request)
+        if sso_data is not None:
+            row = _provision_sso_payload(conn, sso_data)
+            _build_live_principal(conn, row, "login-check", token_apps=tuple(sso_data.get("ap") or ()), sso_payload=sso_data)
             return RedirectResponse(safe_next(next), status_code=303)
+        if not (sso_stale and _is_feishu_otp()) and service.load_session(conn, request.cookies.get(service.SESSION_COOKIE)):
+            return RedirectResponse(safe_next(next), status_code=303)
+        if _is_feishu_otp():
+            resp = RedirectResponse(_hub_login_url(request, safe_next(next)), status_code=302)
+            if sso_stale:
+                _clear_auth_cookies(request, resp)
+            return resp
         if not backend.supports_password_login:
             r = backend.login_redirect(request, safe_next(next))
             if r:
@@ -1581,7 +1833,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         cookie = request.cookies.get("reportdb_lcsrf", "")
         if not cookie or not hmac.compare_digest(cookie.encode(), csrf.encode()):
             raise HTTPException(403, "表单已过期，请刷新登录页重试")
-        if not backend.supports_password_login:
+        if _is_feishu_otp() or not backend.supports_password_login:
             raise HTTPException(400, "当前使用单点登录，不支持账号密码")
         try:
             ident = backend.authenticate_password(conn, username, password, client_ip(request))
@@ -1598,8 +1850,31 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         resp.delete_cookie("reportdb_lcsrf", path="/login")
         return start_session(request, conn, row, resp)
 
+    @app.get("/_auth/login")
+    def unified_auth_login(request: Request, next: str = "/"):
+        if _is_feishu_otp():
+            return RedirectResponse(_hub_login_url(request, safe_next(next)), status_code=302)
+        return RedirectResponse("/login?" + urlencode({"next": safe_next(next)}), status_code=303)
+
+    @app.get("/_auth/callback")
+    def unified_auth_callback(request: Request, conn=Depends(get_conn)):
+        ticket = request.query_params.get("ticket", "")
+        if ticket:
+            return _handle_sso_ticket(request, conn, ticket)
+        return RedirectResponse("/login", status_code=303)
+
+    @app.get("/_auth/logout")
+    def unified_auth_logout(request: Request, conn=Depends(get_conn)):
+        service.destroy_session(conn, request.cookies.get(service.SESSION_COOKIE))
+        target = _hub_logout_url(request) if _is_feishu_otp() else (backend.logout_redirect(request) or "/login")
+        resp = RedirectResponse(target, status_code=303)
+        _clear_auth_cookies(request, resp)
+        return resp
+
     @app.get("/auth/oidc/login")
     def oidc_login(request: Request, next: str = "/"):
+        if _is_feishu_otp():
+            return RedirectResponse(_hub_login_url(request, safe_next(next)), status_code=302)
         r = backend.login_redirect(request, safe_next(next))
         if not r:
             raise HTTPException(404)
@@ -1609,14 +1884,19 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return resp
 
     @app.get("/auth/oidc/logout")
-    def oidc_logout_link(request: Request):
+    def oidc_logout_link(request: Request, conn=Depends(get_conn)):
         """403 友好页的「退出登录」：结束统一登录会话后回到登录页（不需要本系统会话）。"""
-        resp = RedirectResponse(backend.logout_redirect(request) or "/login", status_code=303)
-        resp.delete_cookie(service.SESSION_COOKIE, path="/")
+        service.destroy_session(conn, request.cookies.get(service.SESSION_COOKIE))
+        target = _hub_logout_url(request) if _is_feishu_otp() else (backend.logout_redirect(request) or "/login")
+        resp = RedirectResponse(target, status_code=303)
+        _clear_auth_cookies(request, resp)
         return resp
 
     @app.get("/auth/oidc/callback")
     def oidc_callback(request: Request, conn=Depends(get_conn)):
+        ticket = request.query_params.get("ticket", "")
+        if ticket:
+            return _handle_sso_ticket(request, conn, ticket)
         if not request.query_params.get("code") and not request.query_params.get("error") and not request.query_params.get("state"):
             return RedirectResponse("/login", status_code=303)      # back from the IdP logout
         try:
@@ -1635,19 +1915,24 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def logout(request: Request, csrf: str = Form(""), conn=Depends(get_conn), p: Principal = Depends(login_required)):
         check_csrf(p, csrf)
         service.destroy_session(conn, request.cookies.get(service.SESSION_COOKIE))
-        resp = RedirectResponse(backend.logout_redirect(request) or "/login", status_code=303)
-        resp.delete_cookie(service.SESSION_COOKIE, path="/")
+        target = _hub_logout_url(request) if _is_feishu_otp() else (backend.logout_redirect(request) or "/login")
+        resp = RedirectResponse(target, status_code=303)
+        _clear_auth_cookies(request, resp)
         return resp
 
     # ---- 修改自己的密码
     @app.get("/account/password", response_class=HTMLResponse)
     def account_page(request: Request, msg: str = "", err: str = "", conn=Depends(get_conn), user=Depends(login_required)):
+        if _is_feishu_otp():
+            return RedirectResponse(_hub_base_url(request) + "/account", status_code=302)
         return page(request, "account.html", conn, user, msg=msg, err=err, can_change=backend.manages_users and user.auth_source == "local")
 
     @app.post("/account/password")
     def account_change(request: Request, old: str = Form(""), new: str = Form(""), new2: str = Form(""), csrf: str = Form(""),
                        conn=Depends(get_conn), user=Depends(login_required)):
         check_csrf(user, csrf)
+        if _is_feishu_otp():
+            raise HTTPException(403, "当前使用飞书验证码统一登录，无需修改密码")
         row = service.get_user(conn, user.username)
         if user.auth_source != "local" or not service.verify_password(old, row["password_hash"]):
             return RedirectResponse("/account/password?" + urlencode({"err": "原密码不正确"}), status_code=303)
